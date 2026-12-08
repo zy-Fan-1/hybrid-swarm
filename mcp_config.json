@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "relay": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/index.mjs",
+        "--data-dir",
+        "${PLUGIN_DATA}",
+        "--ui-html",
+        "${PLUGIN_ROOT}/ui/dist/app.html"
+      ]
+    }
+  }
+}

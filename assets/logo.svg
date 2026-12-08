@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="tierTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="tierMid" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="tierBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Connecting edges (Top -> Mid -> Bottom, plus Mid cross-link) -->
+  <g stroke="#94A3B8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.85">
+    <!-- Top to Mid -->
+    <line x1="64" y1="36" x2="41" y2="54"/>
+    <line x1="64" y1="36" x2="87" y2="54"/>
+    <!-- Mid cross link -->
+    <line x1="51" y1="64" x2="77" y2="64" stroke-dasharray="3 3"/>
+    <!-- Mid to Bottom -->
+    <line x1="41" y1="74" x2="28" y2="92"/>
+    <line x1="41" y1="74" x2="64" y2="92"/>
+    <line x1="87" y1="74" x2="64" y2="92"/>
+    <line x1="87" y1="74" x2="100" y2="92"/>
+  </g>
+
+  <!-- Tier 1 (Top): Coordinator Hub Hexagon -->
+  <polygon points="64,14 75,20.5 75,33.5 64,40 53,33.5 53,20.5"
+           fill="url(#tierTop)" stroke="#E0E7FF" stroke-width="2"/>
+  <circle cx="64" cy="27" r="3.5" fill="#FFFFFF"/>
+
+  <!-- Tier 2 (Middle): 2 Swarm Specialist Hexagons -->
+  <polygon points="41,51 52,57.5 52,70.5 41,77 30,70.5 30,57.5"
+           fill="url(#tierMid)" stroke="#E0F2FE" stroke-width="2"/>
+  <circle cx="41" cy="64" r="3" fill="#FFFFFF"/>
+
+  <polygon points="87,51 98,57.5 98,70.5 87,77 76,70.5 76,57.5"
+           fill="url(#tierMid)" stroke="#E0F2FE" stroke-width="2"/>
+  <circle cx="87" cy="64" r="3" fill="#FFFFFF"/>
+
+  <!-- Tier 3 (Bottom): 3 Relay Coding Agent Hexagons -->
+  <polygon points="28,88 39,94.5 39,107.5 28,114 17,107.5 17,94.5"
+           fill="url(#tierBot)" stroke="#D1FAE5" stroke-width="2"/>
+  <circle cx="28" cy="101" r="2.8" fill="#FFFFFF"/>
+
+  <polygon points="64,88 75,94.5 75,107.5 64,114 53,107.5 53,94.5"
+           fill="url(#tierBot)" stroke="#D1FAE5" stroke-width="2"/>
+  <circle cx="64" cy="101" r="2.8" fill="#FFFFFF"/>
+
+  <polygon points="100,88 111,94.5 111,107.5 100,114 89,107.5 89,94.5"
+           fill="url(#tierBot)" stroke="#D1FAE5" stroke-width="2"/>
+  <circle cx="100" cy="101" r="2.8" fill="#FFFFFF"/>
+</svg>

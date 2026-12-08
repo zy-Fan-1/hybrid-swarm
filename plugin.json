@@ -1,0 +1,12 @@
+{
+  "name": "hybrid-swarm",
+  "displayName": "Hybrid Swarm",
+  "version": "0.4.0",
+  "description": "三层难度分级混合蜂群编排插件：完整集成原生 Swarm 能力与极简中文可视化控制台（蜂巢/关系图与二层详情）、模型自动判断的开工前任务确认卡，并内置支持任意 OpenAI 兼容中转站的底层 Coding Agent。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Hybrid Swarm 配置面板，查看或调整三层模型与中转站 API Key",
+    "使用 /hybrid-swarm 三层混合蜂群重构当前项目的核心模块并完成测试验收",
+    "用底层中转站并发探索当前代码库，生成精确坐标地图后再制定修改方案"
+  ]
+}

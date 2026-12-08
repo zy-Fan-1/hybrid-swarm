@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Plugin runtime data & local secrets
+.data/
+secrets.json
+config.json
+workers.json
+sessions/
+
+# Environment & logs
+.env
+.env.*
+*.log
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
