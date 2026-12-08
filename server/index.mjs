@@ -244,7 +244,7 @@ async function main() {
   const server = new McpServer(
     {
       name: "hybrid-swarm-relay",
-      version: "0.4.0",
+      version: "0.4.1",
     },
     {
       capabilities: {

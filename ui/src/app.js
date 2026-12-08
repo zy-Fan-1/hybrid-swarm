@@ -809,7 +809,7 @@ function startGraphPlayback() {
 
 // ---------- MCP App Lifecycle (Register handlers BEFORE connect) ----------
 
-const app = new App({ name: 'Hybrid Swarm 控制台', version: '0.4.0' }, {});
+const app = new App({ name: 'Hybrid Swarm 控制台', version: '0.4.1' }, {});
 
 app.ontoolinput = () => {
   if (!hasReceivedState) {
