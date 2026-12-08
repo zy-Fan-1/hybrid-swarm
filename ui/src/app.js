@@ -4,7 +4,8 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import { renderBeeAvatar, renderBeeCapsule } from './bees.js';
-import { renderGraphTab } from './graph.js';
+import { buildGraphScene, computeHiveSnap, renderGraphHoverCardContent, renderGraphTab } from './graph.js';
+import { formatActorDisplayName, reasoningLabel } from './labels.js';
 import { renderTaskCard, ensureCardDraft } from './task-card.js';
 import { renderConfigTabView } from './config-tab.js';
 
@@ -48,8 +49,8 @@ const DEFAULT_CONFIG = {
   topTier: { model: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
   midTier: { enabledMode: 'auto', model: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
   bottomTier: {
-    providerId: 'custom-relay',
-    model: 'deepseek-chat',
+    providerId: 'd1',
+    model: 'deepseek-v4.1-flash-1017',
     reasoningEffort: 'high',
     defaultMode: 'read-only',
     maxConcurrency: 4,
@@ -85,9 +86,9 @@ const STATUS_META = {
   running: { label: '运行中', cls: 'pill-info', pulse: true },
   done: { label: '已完成', cls: 'pill-success', pulse: false },
   waiting: { label: '等待中', cls: 'pill-warning', pulse: false },
-  error: { label: '失败', cls: 'pill-danger', pulse: false },
+  error: { label: '执行失败', cls: 'pill-danger', pulse: false },
   aborted: { label: '已中止', cls: 'pill-warning', pulse: false },
-  idle: { label: '待命', cls: 'pill-subtle', pulse: false },
+  idle: { label: '待命中', cls: 'pill-subtle', pulse: false },
 };
 
 const DIFF_META = {
@@ -97,12 +98,12 @@ const DIFF_META = {
 };
 
 const EVENT_KIND_META = {
-  dispatch: { label: '派发', cls: 'kind-dispatch' },
-  rework: { label: '返工', cls: 'kind-rework' },
-  report: { label: '完成', cls: 'kind-report' },
-  card: { label: '确认卡', cls: 'kind-card' },
-  status: { label: '状态', cls: 'kind-status' },
-  message: { label: '消息', cls: 'kind-message' },
+  dispatch: { label: '派发任务', cls: 'kind-dispatch' },
+  rework: { label: '打回返工', cls: 'kind-rework' },
+  report: { label: '完成汇报', cls: 'kind-report' },
+  card: { label: '任务确认卡', cls: 'kind-card' },
+  status: { label: '状态变更', cls: 'kind-status' },
+  message: { label: '协作消息', cls: 'kind-message' },
 };
 
 const TRACE_TYPE_META = {
@@ -164,7 +165,14 @@ const ui = {
     uniformPace: true,
     speed: 1, // 1 | 2
     zoom: 1,
+    hexSnap: true,
+    snapPreview: null,
     playTimer: null,
+    nodeOffsets: { hive: {}, mention: {} },
+    hoverItems: new Map(),
+    hoveredKey: null,
+    dragging: null,
+    suppressClickUntil: 0,
   },
 
   // Task Cards drafts & submission
@@ -674,6 +682,8 @@ function applyServerState(payload, { forceSyncDraft = false, allowViewHint = fal
     ui.confirmDeleteSwarm = false;
     stopGraphPlayback();
     ui.graph.live = true;
+    ui.graph.nodeOffsets = { hive: {}, mention: {} };
+    ui.graph.hoveredKey = null;
   }
 
   if (allowViewHint && payload?.viewHint) {
@@ -708,7 +718,9 @@ function applyServerState(payload, { forceSyncDraft = false, allowViewHint = fal
   }
 
   syncPolling();
-  render();
+  if (!ui.graph.dragging?.moved) {
+    render();
+  }
 }
 
 function syncCustomModelMode() {
@@ -721,11 +733,6 @@ function syncCustomModelMode() {
 function getSelectedProvider() {
   const pid = ui.draftConfig.bottomTier.providerId;
   return ui.serverState.providers.find((p) => p.id === pid) || ui.serverState.providers[0] || null;
-}
-
-function reasoningLabel(effort) {
-  const found = REASONING_OPTIONS.find((r) => r.value === effort);
-  return found ? found.zh : effort || '高';
 }
 
 function hasRunningTasks() {
@@ -938,7 +945,7 @@ async function submitProviderForm() {
     models.unshift(defaultModel);
   }
 
-  const defaultMaxTokens = 16384;
+  const defaultMaxTokens = id === 'd1' ? 64000 : 16384;
   const args = {
     id,
     displayName,
@@ -1181,6 +1188,8 @@ async function resetTopology() {
     stopGraphPlayback();
     ui.graph.live = true;
     ui.graph.cursor = 0;
+    ui.graph.nodeOffsets = { hive: {}, mention: {} };
+    ui.graph.hoveredKey = null;
     if (data) applyServerState(data);
     else await refreshState({ silent: true });
     showToast('已重置当前蜂群拓扑视图', 'success');
@@ -1473,20 +1482,20 @@ function renderHeaderAndTabs() {
             type="button"
             class="live-pill ${ui.autoPoll ? 'is-live' : ''}"
             data-action="toggle-live-poll"
-            title="${ui.autoPoll ? '实时轮询已开启（运行中每 2.5s 刷新），点击暂停' : '实时轮询已暂停，点击开启'}"
+            title="${ui.autoPoll ? '实时自动刷新已开启（运行中每 2.5 秒同步一次），点击暂停' : '实时自动刷新已暂停，点击开启'}"
           >
-            <span class="live-dot"></span>${ui.autoPoll ? '实时' : '暂停'}
+            <span class="live-dot"></span>${ui.autoPoll ? '实时刷新' : '已暂停'}
           </button>
           <button
             type="button"
             class="icon-btn"
             data-action="refresh"
-            title="立即刷新状态"
+            title="立即手动刷新一次状态"
             ${ui.refreshing ? 'disabled' : ''}
           >${renderRefreshIcon()}</button>
           ${canMessage ? `
-            <button type="button" class="btn btn-sm" data-action="toggle-launch">
-              发起 /hybrid-swarm
+            <button type="button" class="btn btn-sm" data-action="toggle-launch" title="在当前对话中发起 /hybrid-swarm 混合蜂群任务">
+              发起混合蜂群任务
             </button>
           ` : ''}
         </div>
@@ -1526,7 +1535,7 @@ function renderSwarmSwitcherBar() {
   return `
     <div class="sw-switcher-bar">
       <div class="sw-switcher-select-wrap">
-        <span class="sw-switcher-label">蜂群</span>
+        <span class="sw-switcher-label">当前蜂群</span>
         <select
           class="select sw-switcher-select"
           data-swarm-switcher="true"
@@ -1538,7 +1547,7 @@ function renderSwarmSwitcherBar() {
                 const stat = s.runningWorkers > 0
                   ? `运行中 ${s.runningWorkers}/${s.totalWorkers}`
                   : s.totalWorkers > 0
-                    ? `${s.totalWorkers} 个工人`
+                    ? `${s.totalWorkers} 位工人`
                     : '空白待命';
                 return `<option value="${escapeHtml(s.id)}" ${s.id === activeId ? 'selected' : ''}>${escapeHtml(s.title)} · ${stat}</option>`;
               }).join('')
@@ -1550,20 +1559,20 @@ function renderSwarmSwitcherBar() {
           type="button"
           class="btn btn-xs btn-ghost"
           data-action="go-home"
-          title="返回新建蜂群引导页"
-        >首页</button>
+          title="返回新建蜂群引导首页"
+        >引导首页</button>
         <button
           type="button"
           class="btn btn-xs"
           data-action="create-swarm"
           ${ui.switchingSwarm ? 'disabled' : ''}
           title="创建一个全新的空白独立蜂群"
-        >+ 新蜂群</button>
+        >+ 新建蜂群</button>
         ${canDelete ? (
           ui.confirmDeleteSwarm
             ? `<button type="button" class="btn btn-xs btn-danger" data-action="confirm-delete-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>确认删除</button>
                <button type="button" class="btn btn-xs btn-ghost" data-action="cancel-delete-swarm">取消</button>`
-            : `<button type="button" class="btn btn-xs btn-ghost" data-action="ask-delete-swarm" title="删除当前蜂群">删除</button>`
+            : `<button type="button" class="btn btn-xs btn-ghost" data-action="ask-delete-swarm" title="删除当前蜂群">删除当前</button>`
         ) : ''}
       </div>
     </div>
@@ -1643,7 +1652,7 @@ function renderOverviewTab() {
           <div class="ov-card-head">
             <span class="ov-card-title">
               <span class="dot dot-info"></span>
-              进行中 ${runningMembers.length}
+              正在执行中 (${runningMembers.length})
             </span>
           </div>
           <div class="ov-task-list">
@@ -1767,7 +1776,7 @@ function renderOverviewTab() {
         ${renderBeeAvatar(coordinator, { size: 36, showStatusDot: true })}
         <div class="coord-copy">
           <div class="coord-head-line">
-            <span class="coord-name">@${escapeHtml(coordinator.name || 'coordinator')}</span>
+            <span class="coord-name">@${escapeHtml(formatActorDisplayName(coordinator.name || 'coordinator'))}</span>
             ${renderDiffBadge(coordinator.difficulty || 'L3', 'top')}
             <span class="field-hint mono">${escapeHtml(coordinator.model || '')}</span>
           </div>
@@ -1794,22 +1803,25 @@ function renderOverviewTab() {
       ` : ''}
 
       <div class="avatar-grid">
-        <button type="button" class="avatar-tile" data-action="switch-tab" data-tab="members" title="查看全部成员">
+        <button type="button" class="avatar-tile" data-action="switch-tab" data-tab="members" title="查看全部成员列表">
           <span class="avatar-tile-all">全部</span>
-          <span class="avatar-tile-name">${members.length} 人</span>
+          <span class="avatar-tile-name">${members.length} 位成员</span>
         </button>
-        ${teamMembers.map((m, idx) => `
+        ${teamMembers.map((m, idx) => {
+          const dName = formatActorDisplayName(m.name || m.id);
+          return `
           <button
             type="button"
             class="avatar-tile"
             data-action="open-member-detail"
             data-member-id="${escapeHtml(m.id)}"
-            title="@${escapeHtml(m.name)} · ${escapeHtml(m.taskSummary || m.roleLabel || '')}"
+            title="@${escapeHtml(dName)} · ${escapeHtml(m.taskSummary || m.roleLabel || '')}"
           >
             ${renderBeeAvatar(m, { size: 40, showStatusDot: true, toneIndex: idx })}
-            <span class="avatar-tile-name">${escapeHtml(m.name || m.id)}</span>
+            <span class="avatar-tile-name">${escapeHtml(dName)}</span>
           </button>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
     </div>
   `;
@@ -1853,9 +1865,9 @@ function renderFeedItemsHtml() {
         <div class="feed-body">
           <div class="feed-meta">
             <div class="feed-route">
-              <button type="button" class="feed-actor" data-action="open-member-detail" data-member-id="${escapeHtml(sender.id || ev.from)}">@${escapeHtml(ev.from || 'system')}</button>
+              <button type="button" class="feed-actor" data-action="open-member-detail" data-member-id="${escapeHtml(sender.id || ev.from)}">@${escapeHtml(formatActorDisplayName(ev.from || 'system'))}</button>
               <span class="feed-arrow">→</span>
-              <button type="button" class="feed-actor is-target" data-action="open-member-detail" data-member-id="${escapeHtml(ev.to || 'coordinator')}">@${escapeHtml(ev.to || 'all')}</button>
+              <button type="button" class="feed-actor is-target" data-action="open-member-detail" data-member-id="${escapeHtml(ev.to || 'coordinator')}">@${escapeHtml(formatActorDisplayName(ev.to || 'all'))}</button>
               <span class="feed-kind ${kindMeta.cls}">${escapeHtml(kindMeta.label)}</span>
             </div>
             <span class="feed-seq">#${escapeHtml(ev.seq ?? '-')}${timeStr ? ` · ${escapeHtml(timeStr)}` : ''}</span>
@@ -1869,11 +1881,11 @@ function renderFeedItemsHtml() {
 
 function renderFeedTab() {
   const filters = [
-    { id: 'all', label: '全部' },
-    { id: 'dispatch', label: '派发' },
-    { id: 'rework', label: '返工' },
-    { id: 'report', label: '完成' },
-    { id: 'card', label: '确认卡' },
+    { id: 'all', label: '全部动态' },
+    { id: 'dispatch', label: '派发任务' },
+    { id: 'rework', label: '打回返工' },
+    { id: 'report', label: '完成汇报' },
+    { id: 'card', label: '任务确认卡' },
   ];
   const hasEvents = (ui.serverState.swarmView?.events || []).length > 0;
 
@@ -1939,7 +1951,7 @@ function renderMembersListHtml() {
           ${renderBeeAvatar(m, { size: 34, showStatusDot: true, toneIndex: idx })}
           <div class="member-row-copy">
             <div class="member-row-head">
-              <span class="member-row-name">@${escapeHtml(m.name || m.id)}</span>
+              <span class="member-row-name">@${escapeHtml(formatActorDisplayName(m.name || m.id))}</span>
               ${renderDiffBadge(m.difficulty, m.tier)}
               <span class="pill ${st.cls}" style="padding:0 6px;font-size:10.5px;">${escapeHtml(st.label)}</span>
             </div>
@@ -2122,7 +2134,7 @@ function renderMemberDetailView(memberId) {
           <button type="button" class="btn btn-ghost btn-xs" data-action="close-detail">← 返回</button>
           <span>成员详情</span>
           <span>/</span>
-          <strong class="mono">@${escapeHtml(member.name || member.id)}</strong>
+          <strong class="mono">@${escapeHtml(formatActorDisplayName(member.name || member.id))}</strong>
         </div>
       </div>
 
@@ -2131,7 +2143,7 @@ function renderMemberDetailView(memberId) {
           ${renderBeeAvatar(member, { size: 42, showStatusDot: true })}
           <div class="detail-hero-copy">
             <div class="detail-name-row">
-              <h2 class="detail-name">@${escapeHtml(member.name || member.id)}</h2>
+              <h2 class="detail-name">@${escapeHtml(formatActorDisplayName(member.name || member.id))}</h2>
               ${renderDiffBadge(member.difficulty, member.tier)}
               <span class="pill pill-subtle">${tierLabel}</span>
               <span class="pill ${st.cls}">
@@ -2139,13 +2151,13 @@ function renderMemberDetailView(memberId) {
               </span>
               ${(w?.mode || member.mode) ? `
                 <span class="pill ${(w?.mode || member.mode) === 'workspace-write' ? 'pill-warning' : 'pill-subtle'}">
-                  ${(w?.mode || member.mode) === 'workspace-write' ? '可写' : '只读'}
+                  ${(w?.mode || member.mode) === 'workspace-write' ? '可写改码' : '只读探路'}
                 </span>
               ` : ''}
             </div>
             <div class="field-hint mono">
               ${escapeHtml(w?.providerId ? `${w.providerId}/` : '')}${escapeHtml(w?.model || member.model || '-')}
-              ${(w?.reasoningEffort || member.reasoningEffort) ? ` · 思考:${escapeHtml(reasoningLabel(w?.reasoningEffort || member.reasoningEffort))}` : ''}
+              ${(w?.reasoningEffort || member.reasoningEffort) ? ` · 思考深度：${escapeHtml(reasoningLabel(w?.reasoningEffort || member.reasoningEffort))}` : ''}
             </div>
             ${(() => {
               const rawTask = String(w?.task || member.taskSummary || '').trim();
@@ -2202,20 +2214,20 @@ function renderMemberDetailView(memberId) {
       ${(w || totalTokens > 0 || elapsedMs > 0 || hasContextMetric) ? `
         <div class="sw-card">
           <div class="worker-meta-grid">
-            ${w?.workdir ? `<span class="meta-item meta-item-mono" title="${escapeHtml(w.workdir)}">目录: <span class="workdir-text">${escapeHtml(w.workdir)}</span></span>` : ''}
-            <span class="meta-item">耗时: <strong data-live-elapsed="${w && isRunning ? escapeHtml(w.id) : ''}">${escapeHtml(formatDuration(elapsedMs))}</strong></span>
-            ${steps !== undefined ? `<span class="meta-item">步数: <strong>${escapeHtml(maxSteps ? `${steps}/${maxSteps} 步` : `${steps} 步`)}</strong></span>` : ''}
-            <span class="meta-item" title="Prompt: ${formatNumber(usage.promptTokens)} / Completion: ${formatNumber(usage.completionTokens)}">Tokens: <strong>${formatNumber(totalTokens)}</strong></span>
+            ${w?.workdir ? `<span class="meta-item meta-item-mono" title="${escapeHtml(w.workdir)}">工作目录: <span class="workdir-text">${escapeHtml(w.workdir)}</span></span>` : ''}
+            <span class="meta-item">执行耗时: <strong data-live-elapsed="${w && isRunning ? escapeHtml(w.id) : ''}">${escapeHtml(formatDuration(elapsedMs))}</strong></span>
+            ${steps !== undefined ? `<span class="meta-item">执行步数: <strong>${escapeHtml(maxSteps ? `${steps}/${maxSteps} 步` : `${steps} 步`)}</strong></span>` : ''}
+            <span class="meta-item" title="输入 Token：${formatNumber(usage.promptTokens)} / 输出 Token：${formatNumber(usage.completionTokens)}">Token 消耗: <strong>${formatNumber(totalTokens)}</strong></span>
             ${hasContextMetric ? `
-              <span class="meta-item meta-context ${isContextHigh ? 'meta-context-warn' : ''}" title="最近一次请求上下文占用：${formatNumber(lastPromptTokens)} / ${formatNumber(contextWindow)} tokens">
-                上下文 <strong class="mono">${escapeHtml(formatCompactTokens(lastPromptTokens))} / ${escapeHtml(formatCompactTokens(contextWindow))} (${escapeHtml(ctxPct.toFixed(1))}%)</strong>
+              <span class="meta-item meta-context ${isContextHigh ? 'meta-context-warn' : ''}" title="最近一次请求上下文占用：${formatNumber(lastPromptTokens)} / ${formatNumber(contextWindow)} Token">
+                上下文占用 <strong class="mono">${escapeHtml(formatCompactTokens(lastPromptTokens))} / ${escapeHtml(formatCompactTokens(contextWindow))} (${escapeHtml(ctxPct.toFixed(1))}%)</strong>
               </span>
             ` : ''}
-            ${compactions > 0 ? `<span class="pill pill-info pill-num" title="已自动触发 ${compactions} 次上下文压缩">压缩 ×${compactions}</span>` : ''}
-            <span class="meta-item">修改文件: <strong>${modifiedFiles.length}</strong></span>
+            ${compactions > 0 ? `<span class="pill pill-info pill-num" title="已自动触发 ${compactions} 次上下文压缩">自动压缩 ×${compactions}</span>` : ''}
+            <span class="meta-item">修改文件: <strong>${modifiedFiles.length} 个</strong></span>
             ${(w?.sessionId || member.sessionId) ? `
-              <button type="button" class="pill pill-mono" style="cursor:pointer;" title="点击复制 sessionId" data-action="copy-text" data-copy="${escapeHtml(w?.sessionId || member.sessionId)}" data-copy-label="sessionId">
-                session: ${escapeHtml((w?.sessionId || member.sessionId).slice(0, 14))}…
+              <button type="button" class="pill pill-mono" style="cursor:pointer;" title="点击复制会话 ID" data-action="copy-text" data-copy="${escapeHtml(w?.sessionId || member.sessionId)}" data-copy-label="会话 ID">
+                会话 ID: ${escapeHtml((w?.sessionId || member.sessionId).slice(0, 14))}…
               </button>
             ` : ''}
           </div>
@@ -2257,9 +2269,9 @@ function renderMemberDetailView(memberId) {
                     <div class="feed-body">
                       <div class="feed-meta">
                         <div class="feed-route">
-                          <strong>@${escapeHtml(ev.from)}</strong>
+                          <strong>@${escapeHtml(formatActorDisplayName(ev.from))}</strong>
                           <span class="feed-arrow">→</span>
-                          <span class="field-hint">@${escapeHtml(ev.to)}</span>
+                          <span class="field-hint">@${escapeHtml(formatActorDisplayName(ev.to))}</span>
                           <span class="feed-kind ${kindMeta.cls}">${escapeHtml(kindMeta.label)}</span>
                         </div>
                         <span class="feed-seq">#${escapeHtml(ev.seq)} · ${escapeHtml(formatTimeShort(ev.ts))}</span>
@@ -2335,7 +2347,7 @@ function renderThreadDetailView(threadId) {
                   ${renderBeeAvatar(m, { size: 32, showStatusDot: true })}
                   <div class="member-row-copy">
                     <div class="member-row-head">
-                      <span class="member-row-name">@${escapeHtml(m.name)}</span>
+                      <span class="member-row-name">@${escapeHtml(formatActorDisplayName(m.name))}</span>
                       ${renderDiffBadge(m.difficulty, m.tier)}
                       <span class="pill ${st.cls}" style="padding:0 6px;font-size:10.5px;">${escapeHtml(st.label)}</span>
                     </div>
@@ -2364,9 +2376,9 @@ function renderThreadDetailView(threadId) {
                   <div class="feed-body">
                     <div class="feed-meta">
                       <div class="feed-route">
-                        <strong>@${escapeHtml(ev.from)}</strong>
+                        <strong>@${escapeHtml(formatActorDisplayName(ev.from))}</strong>
                         <span class="feed-arrow">→</span>
-                        <span class="field-hint">@${escapeHtml(ev.to)}</span>
+                        <span class="field-hint">@${escapeHtml(formatActorDisplayName(ev.to))}</span>
                       </div>
                       <span class="feed-seq">#${escapeHtml(ev.seq)} · ${escapeHtml(formatTimeShort(ev.ts))}</span>
                     </div>
@@ -2497,8 +2509,11 @@ function renderMainContent() {
       return renderFeedTab();
     case 'members':
       return renderMembersTab();
-    case 'graph':
-      return renderGraphTab(ui.serverState.swarmView, ui.graph);
+    case 'graph': {
+      const graphRes = renderGraphTab(ui.serverState.swarmView, ui.graph);
+      ui.graph.hoverItems = graphRes.hoverItems;
+      return graphRes.html;
+    }
     case 'config':
       return renderConfigTabView(ui, {
         escapeHtml,
@@ -2805,6 +2820,20 @@ function handleActionElement(target) {
       ui.graph.zoom = 1;
       render();
       break;
+    case 'graph-toggle-hex-snap':
+      ui.graph.hexSnap = !ui.graph.hexSnap;
+      ui.graph.snapPreview = null;
+      render();
+      showToast(ui.graph.hexSnap ? '已开启蜂巢靠近磁吸密铺' : '已切换为自由像素拖动', 'info');
+      break;
+    case 'graph-reset-layout': {
+      const mode = ui.graph.mode === 'mention' ? 'mention' : 'hive';
+      ui.graph.nodeOffsets[mode] = {};
+      ui.graph.hoveredKey = null;
+      render();
+      showToast('已恢复模块默认排布', 'info');
+      break;
+    }
     case 'reset-topology':
       resetTopology();
       break;
@@ -2911,7 +2940,9 @@ function handleActionElement(target) {
         clearApiKey: false,
         supportsReasoning: p.supportsReasoning !== false,
         contextWindow: typeof p.contextWindow === 'number' && p.contextWindow > 0 ? p.contextWindow : 800000,
-        maxTokens: typeof p.maxTokens === 'number' && p.maxTokens > 0 ? p.maxTokens : 16384,
+        maxTokens: typeof p.maxTokens === 'number' && p.maxTokens > 0
+          ? p.maxTokens
+          : (p.id === 'd1' ? 64000 : 16384),
         supportsVision: p.supportsVision !== false,
         maxRequestImages: typeof p.maxRequestImages === 'number' && p.maxRequestImages > 0 ? p.maxRequestImages : 16,
         hasStoredKey: p.keySource === 'stored',
@@ -3009,14 +3040,290 @@ function handleActionElement(target) {
   }
 }
 
+function updateGraphCanvasOnly() {
+  const canvas = document.getElementById('graph-canvas');
+  if (!canvas) return;
+  const scene = buildGraphScene(ui.serverState.swarmView, ui.graph);
+  ui.graph.hoverItems = scene.hoverItems;
+  canvas.innerHTML = scene.svgHtml;
+}
+
+function hideGraphHoverCard() {
+  ui.graph.hoveredKey = null;
+  const card = document.getElementById('graph-hover-card');
+  if (card) {
+    card.classList.remove('is-visible');
+    card.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function rectIntersectionArea(a, b) {
+  const xOverlap = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const yOverlap = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return xOverlap * yOverlap;
+}
+
+function positionGraphHoverCard(card, stage, anchorEl, clientX, clientY) {
+  const stageRect = stage.getBoundingClientRect();
+  const cardW = card.offsetWidth || 256;
+  const cardH = card.offsetHeight || 140;
+  const pad = 8;
+  const gap = 10;
+
+  let anchorRect = null;
+  if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+    const r = anchorEl.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) {
+      anchorRect = {
+        left: r.left - stageRect.left,
+        right: r.right - stageRect.left,
+        top: r.top - stageRect.top,
+        bottom: r.bottom - stageRect.top,
+        cx: r.left - stageRect.left + r.width / 2,
+        cy: r.top - stageRect.top + r.height / 2,
+      };
+    }
+  }
+
+  if (!anchorRect) {
+    const cx = (clientX ?? stageRect.left + stageRect.width / 2) - stageRect.left;
+    const cy = (clientY ?? stageRect.top + stageRect.height / 2) - stageRect.top;
+    anchorRect = { left: cx, right: cx, top: cy, bottom: cy, cx, cy };
+  }
+
+  // 收集同画布内其它模块节点框，尽量展开在旁侧空白处而不挡住其它节点
+  const otherBoxes = [];
+  const allNodes = stage.querySelectorAll('#graph-canvas .graph-node');
+  for (const node of allNodes) {
+    if (anchorEl && (node === anchorEl || node.contains(anchorEl))) continue;
+    const nr = node.getBoundingClientRect();
+    if (nr.width <= 0 && nr.height <= 0) continue;
+    otherBoxes.push({
+      left: nr.left - stageRect.left,
+      right: nr.right - stageRect.left,
+      top: nr.top - stageRect.top,
+      bottom: nr.bottom - stageRect.top,
+      weight: node.classList.contains('is-coord') ? 1.5 : 1,
+    });
+  }
+
+  const clampX = (x) => Math.max(pad, Math.min(stageRect.width - cardW - pad, x));
+  const clampY = (y) => Math.max(pad, Math.min(stageRect.height - cardH - pad, y));
+
+  const candidates = [
+    {
+      dir: 'right',
+      rawLeft: anchorRect.right + gap,
+      left: clampX(anchorRect.right + gap),
+      top: clampY(anchorRect.cy - cardH / 2),
+      overflow: Math.max(0, anchorRect.right + gap + cardW - (stageRect.width - pad)),
+    },
+    {
+      dir: 'left',
+      rawLeft: anchorRect.left - cardW - gap,
+      left: clampX(anchorRect.left - cardW - gap),
+      top: clampY(anchorRect.cy - cardH / 2),
+      overflow: Math.max(0, pad - (anchorRect.left - cardW - gap)),
+    },
+    {
+      dir: 'bottom',
+      rawTop: anchorRect.bottom + gap,
+      left: clampX(anchorRect.cx - cardW / 2),
+      top: clampY(anchorRect.bottom + gap),
+      overflow: Math.max(0, anchorRect.bottom + gap + cardH - (stageRect.height - pad)),
+    },
+    {
+      dir: 'top',
+      rawTop: anchorRect.top - cardH - gap,
+      left: clampX(anchorRect.cx - cardW / 2),
+      top: clampY(anchorRect.top - cardH - gap),
+      overflow: Math.max(0, pad - (anchorRect.top - cardH - gap)),
+    },
+  ];
+
+  // 偏好顺序：横向旁侧展开优先于上下展开
+  const dirBias = { right: 0, left: 20, bottom: 120, top: 140 };
+  let best = candidates[0];
+  let bestScore = Infinity;
+
+  for (const cand of candidates) {
+    const cRect = {
+      left: cand.left,
+      right: cand.left + cardW,
+      top: cand.top,
+      bottom: cand.top + cardH,
+    };
+    const selfOverlap = rectIntersectionArea(cRect, anchorRect);
+    let othersOverlap = 0;
+    for (const box of otherBoxes) {
+      othersOverlap += rectIntersectionArea(cRect, box) * box.weight;
+    }
+    const score =
+      othersOverlap * 2 +
+      selfOverlap * 3.5 +
+      cand.overflow * 40 +
+      (dirBias[cand.dir] || 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  card.setAttribute('data-expand-dir', best.dir);
+  card.style.left = `${Math.round(best.left)}px`;
+  card.style.top = `${Math.round(best.top)}px`;
+}
+
+function showGraphHoverCard(hoverKey, anchorEl, clientX, clientY) {
+  if (ui.graph.dragging?.moved) return;
+  const item = ui.graph.hoverItems?.get(hoverKey);
+  const stage = document.getElementById('graph-stage');
+  const card = document.getElementById('graph-hover-card');
+  if (!item || !stage || !card) {
+    hideGraphHoverCard();
+    return;
+  }
+
+  const keyChanged = ui.graph.hoveredKey !== hoverKey;
+  if (keyChanged) {
+    ui.graph.hoveredKey = hoverKey;
+    card.innerHTML = renderGraphHoverCardContent(item);
+    // 先重播旁侧展开动画，再定位
+    card.classList.remove('is-visible');
+    positionGraphHoverCard(card, stage, anchorEl, clientX, clientY);
+    void card.offsetWidth;
+    card.classList.add('is-visible');
+  } else {
+    card.classList.add('is-visible');
+    positionGraphHoverCard(card, stage, anchorEl, clientX, clientY);
+  }
+  card.setAttribute('aria-hidden', 'false');
+}
+
 function bindEvents() {
   const root = document.getElementById('app');
   if (!root) return;
 
   root.addEventListener('click', (e) => {
+    if (Date.now() < (ui.graph.suppressClickUntil || 0) && e.target.closest('.graph-node')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const target = e.target.closest('[data-action]');
     if (!target) return;
     handleActionElement(target);
+  });
+
+  // 关系图节点手动拖拽（蜂巢模式下支持靠近密铺晶格磁吸）
+  root.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const nodeEl = e.target.closest('#graph-canvas .graph-node');
+    if (!nodeEl) return;
+
+    const nodeId = nodeEl.getAttribute('data-node-id');
+    const mode = nodeEl.getAttribute('data-node-mode') === 'mention' ? 'mention' : 'hive';
+    if (!nodeId) return;
+
+    const svg = nodeEl.closest('svg');
+    const viewport = svg?.querySelector('.graph-viewport') || svg;
+    const ctm = viewport?.getScreenCTM?.();
+    const scaleX = ctm && Math.abs(ctm.a) > 0.01 ? ctm.a : 1;
+    const scaleY = ctm && Math.abs(ctm.d) > 0.01 ? ctm.d : 1;
+
+    const prevOff = ui.graph.nodeOffsets[mode]?.[nodeId] || { x: 0, y: 0 };
+    const dragState = {
+      nodeId,
+      mode,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: prevOff.x || 0,
+      origY: prevOff.y || 0,
+      scaleX,
+      scaleY,
+      moved: false,
+    };
+    ui.graph.dragging = dragState;
+
+    const onMove = (ev) => {
+      if (!ui.graph.dragging) return;
+      const dxPx = ev.clientX - dragState.startClientX;
+      const dyPx = ev.clientY - dragState.startClientY;
+      if (!dragState.moved && Math.hypot(dxPx, dyPx) < 4) return;
+
+      if (!dragState.moved) {
+        dragState.moved = true;
+        hideGraphHoverCard();
+        document.getElementById('graph-stage')?.classList.add('is-dragging');
+      }
+
+      const rawX = Math.round((dragState.origX + dxPx / dragState.scaleX) * 10) / 10;
+      const rawY = Math.round((dragState.origY + dyPx / dragState.scaleY) * 10) / 10;
+      if (!ui.graph.nodeOffsets[dragState.mode]) {
+        ui.graph.nodeOffsets[dragState.mode] = {};
+      }
+
+      if (dragState.mode === 'hive') {
+        const snapRes = computeHiveSnap(
+          ui.serverState.swarmView,
+          ui.graph,
+          dragState.nodeId,
+          { x: rawX, y: rawY }
+        );
+        ui.graph.nodeOffsets.hive[dragState.nodeId] = snapRes.offset;
+        ui.graph.snapPreview = snapRes.previewSlot
+          ? { slot: snapRes.previewSlot, snapped: snapRes.snapped }
+          : null;
+      } else {
+        ui.graph.snapPreview = null;
+        ui.graph.nodeOffsets.mention[dragState.nodeId] = { x: rawX, y: rawY };
+      }
+      updateGraphCanvasOnly();
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.getElementById('graph-stage')?.classList.remove('is-dragging');
+      const wasMoved = Boolean(dragState.moved);
+      ui.graph.dragging = null;
+      ui.graph.snapPreview = null;
+      if (wasMoved) {
+        ui.graph.suppressClickUntil = Date.now() + 180;
+        render();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
+
+  // 关系图悬停显示模块/连线简介浮窗
+  root.addEventListener('pointerover', (e) => {
+    if (ui.graph.dragging?.moved) return;
+    const hoverTarget = e.target.closest('#graph-canvas [data-hover-key]');
+    if (!hoverTarget) return;
+    const key = hoverTarget.getAttribute('data-hover-key');
+    if (key) {
+      showGraphHoverCard(key, hoverTarget, e.clientX, e.clientY);
+    }
+  });
+
+  root.addEventListener('pointerout', (e) => {
+    const fromTarget = e.target.closest('#graph-canvas [data-hover-key]');
+    if (!fromTarget) return;
+    const related = e.relatedTarget?.closest?.('#graph-canvas [data-hover-key]');
+    if (related === fromTarget) return;
+    if (related) {
+      const nextKey = related.getAttribute('data-hover-key');
+      if (nextKey) {
+        showGraphHoverCard(nextKey, related, e.clientX, e.clientY);
+        return;
+      }
+    }
+    hideGraphHoverCard();
   });
 
   root.addEventListener('keydown', (e) => {

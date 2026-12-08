@@ -1,4 +1,5 @@
 // 原创 16×16 像素风小蜜蜂 SVG 精灵（纯手写 SVG，无任何外链资源）
+import { formatActorDisplayName } from './labels.js';
 
 function escapeAttr(str) {
   return String(str ?? '')
@@ -136,16 +137,17 @@ export function renderBeeAvatar(member, { size = 30, showStatusDot = false, tone
 
 export function renderBeeCapsule(member, { clickable = true } = {}) {
   if (!member) return '';
-  const name = member.name || member.id || 'worker';
+  const rawName = member.name || member.id || 'worker';
+  const displayName = formatActorDisplayName(rawName);
   const tier = member.tier || 'bottom';
   const tone = getMemberToneClass(member);
   const tag = clickable ? 'button' : 'span';
   const attrs = clickable
-    ? `type="button" data-action="open-member-detail" data-member-id="${escapeAttr(member.id || name)}"`
+    ? `type="button" data-action="open-member-detail" data-member-id="${escapeAttr(member.id || rawName)}"`
     : '';
 
-  return `<${tag} class="bee-capsule ${tone} ${clickable ? 'is-clickable' : ''}" ${attrs} title="查看 @${escapeAttr(name)} 详情">
+  return `<${tag} class="bee-capsule ${tone} ${clickable ? 'is-clickable' : ''}" ${attrs} title="查看 @${escapeAttr(displayName)} 详情">
     ${renderPixelBeeSvg(tier, 13)}
-    <span class="bee-capsule-name">@${escapeAttr(name)}</span>
+    <span class="bee-capsule-name">@${escapeAttr(displayName)}</span>
   </${tag}>`;
 }

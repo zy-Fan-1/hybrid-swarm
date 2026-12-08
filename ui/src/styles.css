@@ -1488,6 +1488,23 @@ button, input, select, textarea {
   font-size: 11px;
 }
 
+.graph-step-counter {
+  font-size: 11.5px;
+  color: var(--hs-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.graph-stage {
+  position: relative;
+}
+
+.graph-stage.is-dragging,
+.graph-stage.is-dragging .graph-node {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
 .graph-canvas {
   border: 1px solid var(--hs-border-primary);
   border-radius: var(--hs-radius-lg);
@@ -1507,10 +1524,49 @@ button, input, select, textarea {
 }
 
 .graph-node {
-  cursor: pointer;
+  cursor: grab;
+  transition: opacity 0.14s ease, filter 0.14s ease;
+}
+.graph-node:hover {
+  opacity: 0.94;
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.12));
+}
+
+.graph-edge {
+  cursor: help;
   transition: opacity 0.14s ease;
 }
-.graph-node:hover { opacity: 0.88; }
+.graph-edge:hover {
+  opacity: 1;
+  filter: drop-shadow(0 1px 3px rgba(59, 130, 246, 0.25));
+}
+
+/* 蜂巢拖动靠近密铺吸附预览槽位 */
+.graph-snap-ghost {
+  fill: color-mix(in srgb, var(--sw-blue-bg) 42%, transparent);
+  stroke: var(--hs-border-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+  transition: stroke 0.12s ease, fill 0.12s ease;
+}
+.graph-snap-ghost.is-snapped {
+  fill: color-mix(in srgb, var(--sw-blue-bg) 72%, transparent);
+  stroke: var(--sw-blue);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+
+.graph-tier-tag {
+  font-family: var(--hs-font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.graph-tier-tag.is-l3 { fill: #facc15; }
+.graph-tier-tag.is-l2 { fill: #4f46e5; }
+.graph-tier-tag.is-l1 { fill: #0f766e; }
+[data-theme="dark"] .graph-tier-tag.is-l2 { fill: #a5b4fc; }
+[data-theme="dark"] .graph-tier-tag.is-l1 { fill: #5eead4; }
 
 .graph-node-title {
   font-size: 11px;
@@ -1536,27 +1592,200 @@ button, input, select, textarea {
   font-weight: 600;
 }
 
-.graph-footer {
+/* 鼠标悬停在模块旁侧展开的简介卡片 */
+.graph-hover-card {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  width: 256px;
+  max-width: calc(100% - 16px);
+  padding: 10px 12px;
+  border-radius: var(--hs-radius-md);
+  border: 1px solid var(--hs-border-strong);
+  background: color-mix(in srgb, var(--hs-bg-primary) 95%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: var(--hs-shadow-md);
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: left center;
+  transform: scaleX(0.86) scaleY(0.95);
+  transition: opacity 0.15s cubic-bezier(0.2, 0.85, 0.25, 1), transform 0.17s cubic-bezier(0.2, 0.85, 0.25, 1);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.graph-hover-card[data-expand-dir="right"] {
+  transform-origin: left center;
+  border-left: 2.5px solid var(--sw-blue);
+}
+.graph-hover-card[data-expand-dir="left"] {
+  transform-origin: right center;
+  border-right: 2.5px solid var(--sw-blue);
+}
+.graph-hover-card[data-expand-dir="bottom"] {
+  transform-origin: center top;
+  transform: scaleX(0.96) scaleY(0.86);
+  border-top: 2.5px solid var(--sw-blue);
+}
+.graph-hover-card[data-expand-dir="top"] {
+  transform-origin: center bottom;
+  transform: scaleX(0.96) scaleY(0.86);
+  border-bottom: 2.5px solid var(--sw-blue);
+}
+.graph-hover-card.is-visible {
+  opacity: 1;
+  transform: scaleX(1) scaleY(1);
+}
+
+.gh-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.gh-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.gh-name-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+.gh-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--hs-text-primary);
+}
+.gh-model {
+  font-size: 10.5px;
+  color: var(--hs-text-tertiary);
+  word-break: break-all;
+}
+.gh-desc {
+  font-size: 11.5px;
+  color: var(--hs-text-secondary);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.gh-meta {
+  font-size: 11.5px;
+  color: var(--hs-text-secondary);
+}
+.gh-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 11px;
+  color: var(--hs-text-secondary);
+  padding-top: 2px;
+}
+.gh-stats strong {
+  color: var(--hs-text-primary);
+  font-weight: 600;
+}
+.gh-latest {
+  font-size: 11px;
+  color: var(--hs-text-secondary);
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--hs-bg-secondary);
+  border: 1px solid var(--hs-border-secondary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.gh-edge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gh-edge-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--hs-text-secondary);
+}
+.gh-seq {
+  color: var(--sw-blue);
+  font-weight: 600;
+}
+.gh-kind {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--hs-bg-tertiary);
+  color: var(--hs-text-secondary);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.gh-edge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gh-thread-members {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gh-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--hs-text-primary);
+}
+.gh-foot {
+  font-size: 10.5px;
+  color: var(--hs-text-tertiary);
+  border-top: 1px solid var(--hs-border-secondary);
+  padding-top: 5px;
+}
+
+.graph-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.graph-legend-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .graph-legend {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
   font-size: 11.5px;
   color: var(--hs-text-secondary);
 }
 
+.legend-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--hs-text-tertiary);
+}
+
+.legend-tip {
+  font-size: 11px;
+  color: var(--hs-text-tertiary);
+}
+
 .legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .legend-line {
@@ -1565,9 +1794,22 @@ button, input, select, textarea {
   border-top: 2px solid var(--hs-text-tertiary);
   display: inline-block;
 }
-.legend-line.is-done { border-top-color: var(--sw-sage); }
+.legend-line.is-history { border-top-color: var(--hs-text-tertiary); }
 .legend-line.is-active { border-top-color: var(--sw-blue); }
 .legend-line.is-wait { border-top: 2px dashed var(--sw-amber); }
+
+.legend-box {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  display: inline-block;
+  border: 1.5px solid var(--hs-border-strong);
+  background: var(--hs-bg-primary);
+}
+.legend-box.is-done { border-color: var(--sw-sage); background: var(--sw-sage-bg); }
+.legend-box.is-running { border-color: var(--sw-blue); background: var(--sw-blue-bg); }
+.legend-box.is-wait { border-color: var(--sw-amber); border-style: dashed; background: var(--sw-amber-bg); }
+.legend-box.is-err { border-color: var(--sw-red); background: var(--sw-red-bg); }
 
 /* Level-2 Drilldown Detail Page */
 .detail-backbar {
