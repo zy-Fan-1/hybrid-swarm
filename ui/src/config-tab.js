@@ -493,6 +493,13 @@ export function renderConfigTabView(ui, helpers) {
   const currentBottomModel = cfg.bottomTier.model || '';
   const showCustomModelInput = ui.customModelMode || providerModels.length === 0;
   const midDisabled = cfg.midTier.enabledMode === 'off';
+  const midBackend = cfg.midTier.backend === 'relay' ? 'relay' : 'agy';
+  const midProviderId = cfg.midTier.providerId || cfg.bottomTier.providerId || providers[0]?.id || '';
+  const midProvider = providers.find((p) => p.id === midProviderId) || selectedProvider;
+  const midProviderModels = midProvider && Array.isArray(midProvider.models) ? midProvider.models : [];
+  const currentMidRelayModel = cfg.midTier.relayModel || '';
+  const showMidCustomModel = ui.midCustomModelMode || midProviderModels.length === 0;
+  const midReasoning = cfg.midTier.reasoningEffort || 'high';
   const taskCardMode = cfg.strategies.taskCardMode || 'auto';
 
   return `
@@ -537,12 +544,103 @@ export function renderConfigTabView(ui, helpers) {
               <span class="tier-desc">负责复杂核心模块攻坚与代码 Diff 验收；小任务可自动跳过</span>
             </div>
             <div class="tier-head-meta">
-              <span class="pill pill-subtle pill-mono">${midDisabled ? '已关闭' : escapeHtml(cfg.midTier.model)}</span>
+              <span class="pill pill-subtle pill-mono">${midDisabled
+                ? '已关闭'
+                : midBackend === 'relay'
+                  ? escapeHtml(currentMidRelayModel || cfg.bottomTier.model || '中转站模型')
+                  : escapeHtml(cfg.midTier.model)}</span>
             </div>
           </div>
           <div class="tier-body">
             <div class="tier-body tier-body-dimmable">
-              ${renderAgyTierControls('midTier', cfg.midTier.model, midDisabled)}
+              <div class="field">
+                <span class="field-label">模型来源</span>
+                <div class="segmented segmented-compact" role="group" aria-label="中层模型来源">
+                  <button
+                    type="button"
+                    class="seg-btn ${midBackend === 'agy' ? 'active' : ''}"
+                    data-action="set-mid-backend"
+                    data-value="agy"
+                    ${midDisabled ? 'disabled' : ''}
+                  >AGY 内置</button>
+                  <button
+                    type="button"
+                    class="seg-btn ${midBackend === 'relay' ? 'active' : ''}"
+                    data-action="set-mid-backend"
+                    data-value="relay"
+                    ${midDisabled ? 'disabled' : ''}
+                  >其他（中转站）</button>
+                </div>
+              </div>
+
+              ${midBackend === 'agy' ? renderAgyTierControls('midTier', cfg.midTier.model, midDisabled) : `
+                <div class="form-grid">
+                  <div class="field">
+                    <span class="field-label">中转站 Provider</span>
+                    <div class="select-wrap">
+                      <select class="select" data-config="midTier.providerId" ${midDisabled ? 'disabled' : ''}>
+                        ${providers.length === 0
+                          ? '<option value="">请先在下方新增中转站</option>'
+                          : providers.map((p) => `
+                            <option value="${escapeHtml(p.id)}" ${p.id === midProviderId ? 'selected' : ''}>
+                              ${escapeHtml(p.displayName)} (${escapeHtml(p.id)})
+                            </option>
+                          `).join('')}
+                      </select>
+                      ${renderSelectChevron()}
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <span class="field-label">
+                      <span>中层模型</span>
+                      ${midProviderModels.length > 0 ? `
+                        <button type="button" class="btn btn-ghost btn-xs" data-action="toggle-mid-custom-model" ${midDisabled ? 'disabled' : ''}>
+                          ${showMidCustomModel ? '从列表选择' : '自定义输入'}
+                        </button>
+                      ` : ''}
+                    </span>
+                    ${showMidCustomModel ? `
+                      <input
+                        type="text"
+                        class="input input-mono"
+                        data-config="midTier.relayModel"
+                        value="${escapeHtml(currentMidRelayModel)}"
+                        placeholder="留空则跟随底层模型"
+                        ${midDisabled ? 'disabled' : ''}
+                      />
+                    ` : `
+                      <div class="select-wrap">
+                        <select class="select input-mono" data-config="midTier.relayModel" ${midDisabled ? 'disabled' : ''}>
+                          <option value="" ${!currentMidRelayModel ? 'selected' : ''}>跟随底层 (${escapeHtml(cfg.bottomTier.model || '-')})</option>
+                          ${midProviderModels.map((m) => `
+                            <option value="${escapeHtml(m)}" ${m === currentMidRelayModel ? 'selected' : ''}>${escapeHtml(m)}</option>
+                          `).join('')}
+                        </select>
+                        ${renderSelectChevron()}
+                      </div>
+                    `}
+                  </div>
+                </div>
+
+                <div class="field">
+                  <span class="field-label">思考深度 <span class="field-hint mono">reasoning_effort</span></span>
+                  <div class="segmented" role="group" aria-label="中层中转站思考深度">
+                    ${REASONING_OPTIONS.map((opt) => `
+                      <button
+                        type="button"
+                        class="seg-btn ${midReasoning === opt.value ? 'active' : ''}"
+                        data-action="set-mid-reasoning"
+                        data-value="${opt.value}"
+                        ${midDisabled ? 'disabled' : ''}
+                      >
+                        <span>${opt.zh}</span>
+                        <span class="seg-sub">${opt.en}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+              `}
             </div>
             <div class="tier-divider"></div>
             <div class="field">

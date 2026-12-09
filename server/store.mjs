@@ -33,6 +33,7 @@ export const AGY_MODELS = [
 const AGY_MODEL_MAP = new Map(AGY_MODELS.map((m) => [m.id, m.label]));
 
 export const VALID_MID_MODES = new Set(["auto", "always", "off"]);
+export const VALID_MID_BACKENDS = new Set(["agy", "relay"]);
 export const VALID_REASONING_EFFORTS = new Set(["off", "low", "high", "max"]);
 export const VALID_WORKER_MODES = new Set(["read-only", "workspace-write"]);
 export const VALID_TASK_CARD_MODES = new Set(["auto", "always", "off"]);
@@ -72,8 +73,12 @@ export function createDefaultConfig() {
     },
     midTier: {
       enabledMode: "auto",
+      backend: "agy",
       model: "gemini-4-hydrogen-high",
       label: "Gemini 4 Hydrogen (High)",
+      providerId: "d1",
+      relayModel: "",
+      reasoningEffort: "high",
     },
     bottomTier: {
       providerId: "d1",
@@ -313,6 +318,12 @@ export class HybridSwarmStore {
     const midMode = VALID_MID_MODES.has(raw.midTier?.enabledMode)
       ? raw.midTier.enabledMode
       : defaults.midTier.enabledMode;
+    const midBackend = VALID_MID_BACKENDS.has(raw.midTier?.backend)
+      ? raw.midTier.backend
+      : defaults.midTier.backend;
+    const midReasoning = VALID_REASONING_EFFORTS.has(raw.midTier?.reasoningEffort)
+      ? raw.midTier.reasoningEffort
+      : defaults.midTier.reasoningEffort;
 
     const reasoningEffort = VALID_REASONING_EFFORTS.has(raw.bottomTier?.reasoningEffort)
       ? raw.bottomTier.reasoningEffort
@@ -342,8 +353,12 @@ export class HybridSwarmStore {
       },
       midTier: {
         enabledMode: midMode,
+        backend: midBackend,
         model: midModel,
         label: String(raw.midTier?.label || AGY_MODEL_MAP.get(midModel) || midModel),
+        providerId: String(raw.midTier?.providerId || providers[0]?.id || defaults.midTier.providerId),
+        relayModel: String(raw.midTier?.relayModel ?? defaults.midTier.relayModel),
+        reasoningEffort: midReasoning,
       },
       bottomTier: {
         providerId: String(raw.bottomTier?.providerId || providers[0]?.id || defaults.bottomTier.providerId),
@@ -712,12 +727,21 @@ export class HybridSwarmStore {
     }
 
     if (patch.midTier && typeof patch.midTier === "object") {
-      const model = String(patch.midTier.model ?? this.config.midTier.model).trim() || this.config.midTier.model;
+      const prev = this.config.midTier;
+      const model = String(patch.midTier.model ?? prev.model).trim() || prev.model;
       const label = AGY_MODEL_MAP.get(model) || String(patch.midTier.label ?? "").trim() || model;
       const enabledMode = VALID_MID_MODES.has(patch.midTier.enabledMode)
         ? patch.midTier.enabledMode
-        : this.config.midTier.enabledMode;
-      this.config.midTier = { enabledMode, model, label };
+        : prev.enabledMode;
+      const backend = VALID_MID_BACKENDS.has(patch.midTier.backend)
+        ? patch.midTier.backend
+        : prev.backend || "agy";
+      const providerId = String(patch.midTier.providerId ?? prev.providerId ?? this.config.bottomTier.providerId).trim() || this.config.bottomTier.providerId;
+      const relayModel = String(patch.midTier.relayModel ?? prev.relayModel ?? "").trim();
+      const reasoningEffort = VALID_REASONING_EFFORTS.has(patch.midTier.reasoningEffort)
+        ? patch.midTier.reasoningEffort
+        : prev.reasoningEffort || "high";
+      this.config.midTier = { enabledMode, backend, model, label, providerId, relayModel, reasoningEffort };
     }
 
     if (patch.bottomTier && typeof patch.bottomTier === "object") {
@@ -889,6 +913,7 @@ export class HybridSwarmStore {
       id: w.id,
       swarmId: w.swarmId || "default",
       ...(w.threadId ? { threadId: w.threadId } : {}),
+      tier: w.tier === "mid" ? "mid" : "bottom",
       name: w.name,
       task: truncateText(w.task || "", 2000),
       status: w.status,
@@ -1440,11 +1465,21 @@ export class HybridSwarmStore {
       const persistedMatch = persistedOthers.find(
         (pm) =>
           (pm.workerId && bucketWorkerIds.has(pm.workerId)) ||
-          (pm.tier === "bottom" && pm.name === w.name)
+          pm.name === w.name
       );
       if (persistedMatch) {
         matchedPersistedIds.add(persistedMatch.id);
       }
+
+      const resolvedTier = w.tier === "mid" ? "mid" : "bottom";
+      const resolvedDifficulty =
+        resolvedTier === "mid" ? "L2" : persistedMatch?.difficulty || "L1";
+      const defaultRoleLabel =
+        resolvedTier === "mid"
+          ? "中层中转站"
+          : w.mode === "workspace-write"
+            ? "底层改码工人"
+            : "底层只读探路";
 
       const resolvedThreadId =
         w.threadId ||
@@ -1477,11 +1512,11 @@ export class HybridSwarmStore {
       bottomMembers.push({
         id: persistedMatch?.id || w.id,
         name: w.name,
-        tier: "bottom",
-        difficulty: persistedMatch?.difficulty || "L1",
+        tier: resolvedTier,
+        difficulty: resolvedDifficulty,
         model: w.model,
         reasoningEffort: w.reasoningEffort,
-        roleLabel: persistedMatch?.roleLabel || (w.mode === "workspace-write" ? "底层改码工人" : "底层只读探路"),
+        roleLabel: persistedMatch?.roleLabel || defaultRoleLabel,
         taskSummary: persistedMatch?.taskSummary || truncateText(taskFirstLine, 120),
         status: w.status,
         ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),

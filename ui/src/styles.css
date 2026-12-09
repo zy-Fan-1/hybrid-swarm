@@ -1529,7 +1529,7 @@ button, input, select, textarea {
   border-radius: var(--hs-radius-lg);
   background: var(--hs-bg-secondary);
   overflow: hidden;
-  min-height: 340px;
+  min-height: 360px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1538,7 +1538,7 @@ button, input, select, textarea {
 .graph-svg {
   width: 100%;
   height: auto;
-  max-height: 430px;
+  max-height: 500px;
   display: block;
 }
 

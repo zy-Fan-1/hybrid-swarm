@@ -263,7 +263,9 @@ function summarizeStateForModel(state) {
   return [
     "Hybrid Swarm 三层配置快照：",
     `- 顶层（规划与总控）: ${config.topTier.model} (${config.topTier.label})`,
-    `- 中层（攻坚与验收）: ${config.midTier.model} [${config.midTier.enabledMode}]`,
+    config.midTier.backend === "relay"
+      ? `- 中层（攻坚与验收）: [其他中转站] provider=${config.midTier.providerId || config.bottomTier.providerId}, model=${config.midTier.relayModel || config.bottomTier.model}, reasoning=${config.midTier.reasoningEffort || "high"} [${config.midTier.enabledMode}]`
+      : `- 中层（攻坚与验收）: [AGY 内置] ${config.midTier.model} [${config.midTier.enabledMode}]`,
     `- 底层（探路与实操）: provider=${config.bottomTier.providerId}, model=${config.bottomTier.model}, reasoning=${config.bottomTier.reasoningEffort}, defaultMode=${config.bottomTier.defaultMode}, maxConcurrency=${config.bottomTier.maxConcurrency}, maxSteps=${config.bottomTier.maxSteps}`,
     `- 底层中转站能力: ${
       activeProvider
@@ -460,6 +462,7 @@ async function main() {
         swarmId: z.string().optional().describe("可选，传入当前会话 Conversation ID 以隔离归属到本会话专属蜂群"),
         swarmTitle: z.string().optional().describe("可选，本会话蜂群的简短中文标题"),
         threadId: z.string().optional().describe("可选，将本工人绑定到指定线程分组 ID（与 sync_swarm_topology.threads[].id 对应）"),
+        tier: z.enum(["mid", "bottom"]).optional().describe("可选，指定梯队身份：bottom(默认 L1 底层) 或 mid(L2 中层中转站模式)"),
         wait: z.boolean().optional().describe("是否同步等待该工人执行完成后再返回，默认 false"),
       },
     },

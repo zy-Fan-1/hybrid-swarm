@@ -45,9 +45,10 @@ description: >-
   - `"always"`：始终启用中层原生 Swarm Worker；
   - `"auto"`：中大型或复杂架构任务启用中层；小型/简单或纯 L1 任务且 `skipMidTierForSmallTasks` 为 `true` 时，**跳过中层**，直接走轻量双层流程（Top + Bottom Relay）以节省 AGY 配额；
   - `"never"` / `"off"`：不启用中层。
-- **调度方式**：使用 `swarm{action:"add", name:"<role>", model: config.midTier.model, brief:"..."}`（默认 `gemini-4-hydrogen-high` 或轻量场景 `gemini-4-hydrogen-medium`）精确拉起中层 Worker，负责棘手核心模块、复杂边界把关与验收。
-- **L2 单轮闭环铁律（核心提效省额规则）**：派发 L2 中层复核/接管任务时，必须在 brief 中明确要求其在 **1 个完整工作轮次内闭环收口**——直接完成「`git diff` / 源码复核 → 发现小问题（如类型/样式/漏改/边界）就地修复 → 运行构建与自动化测试 → 一次性向顶层汇报完整结果与修改文件清单」，**严禁把琐碎小修再踢回底层反复拉扯**，也不做多余的寒暄轮次。
-- **权限边界提示**：原生 L2 中层 Worker 无 `hybrid-swarm_relay` MCP 写拓扑权限，中层验收完成后由顶层 `coordinator` 顺手调用一次 `sync_swarm_topology`（传入 `workdir` 与中层 `modifiedFiles`，服务端自动执行 `git diff --numstat` 补全真实增删行数）。
+- **调度方式（双来源自适应）**：先检查 `get_tier_config` 中中层的来源配置：
+  - **`backend === "agy"`（AGY 内置，默认）**：使用 `swarm{action:"add", name:"<role>", model: config.midTier.model, brief:"..."}`（默认 `gemini-4-hydrogen-high` 或轻量场景 `gemini-4-hydrogen-medium`）精确拉起原生中层 Worker；因原生 Worker 无 `hybrid-swarm_relay` 写拓扑权限，中层验收完成后由顶层 `coordinator` 顺手调用一次 `sync_swarm_topology`（传入 `workdir` 与中层 `modifiedFiles`，服务端自动执行 `git diff --numstat` 补全真实增删行数）。
+  - **`backend === "relay"`（其他中转站）**：直接调用 `start_relay_worker` 并传入 **`tier: "mid"`**（自动继承中层配置的中转站、模型与思考深度，在看板自动标记为 L2 蓝紫工蜂并完整采集上下文/Token/Diff/工具轨迹，0 消耗 AGY 配额）。
+- **L2 单轮闭环铁律（核心提效省额规则）**：无论走 AGY 内置还是其他中转站，派发 L2 中层复核/接管任务时，必须在指令中明确要求其在 **1 个完整工作轮次内闭环收口**——直接完成「`git diff` / 源码复核 → 发现小问题（如类型/样式/漏改/边界）就地修复 → 运行构建与自动化测试 → 一次性向顶层汇报完整结果与修改文件清单」，**严禁把琐碎小修再踢回底层反复拉扯**，也不做多余的寒暄轮次。
 
 ### L3 难度大 / 非常重要 → 顶层 Coordinator（Neon）
 - **适用范围**：架构与接口设计、点读核心 3～5 段源码、高危/核心算法把关、最终拍板与签收。

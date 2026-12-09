@@ -48,7 +48,15 @@ const AGY_EFFORT_META = {
 
 const DEFAULT_CONFIG = {
   topTier: { model: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-  midTier: { enabledMode: 'auto', model: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  midTier: {
+    enabledMode: 'auto',
+    backend: 'agy',
+    model: 'gemini-4-hydrogen-high',
+    label: 'Gemini 4 Hydrogen (High)',
+    providerId: 'd1',
+    relayModel: '',
+    reasoningEffort: 'high',
+  },
   bottomTier: {
     providerId: 'd1',
     model: 'deepseek-v4.1-flash-1017',
@@ -145,6 +153,7 @@ const ui = {
   draftConfig: structuredClone(DEFAULT_CONFIG),
   isConfigDirty: false,
   customModelMode: false,
+  midCustomModelMode: false,
 
   // Overview & Detail state
   completedAccordionOpen: false,
@@ -271,11 +280,19 @@ function createFallbackSwarmView(cfg, workers) {
   const failedTasks = list.filter((w) => w.status === 'error' || w.status === 'aborted').length;
 
   const midTierStandby = cfg?.midTier?.enabledMode && cfg.midTier.enabledMode !== 'off'
-    ? {
-        model: cfg.midTier.model || 'gemini-4-hydrogen-high',
-        label: cfg.midTier.label || cfg.midTier.model || 'Gemini 4 Hydrogen (High)',
-        enabledMode: cfg.midTier.enabledMode,
-      }
+    ? (cfg.midTier.backend === 'relay'
+        ? {
+            backend: 'relay',
+            model: cfg.midTier.relayModel || cfg.bottomTier?.model || '中转站模型',
+            label: cfg.midTier.relayModel || cfg.bottomTier?.model || '中转站模型',
+            enabledMode: cfg.midTier.enabledMode,
+          }
+        : {
+            backend: 'agy',
+            model: cfg.midTier.model || 'gemini-4-hydrogen-high',
+            label: cfg.midTier.label || cfg.midTier.model || 'Gemini 4 Hydrogen (High)',
+            enabledMode: cfg.midTier.enabledMode,
+          })
     : null;
 
   return {
@@ -889,8 +906,12 @@ async function saveConfig() {
       },
       midTier: {
         enabledMode: ui.draftConfig.midTier.enabledMode,
+        backend: ui.draftConfig.midTier.backend === 'relay' ? 'relay' : 'agy',
         model: ui.draftConfig.midTier.model,
         label: findAgyModelLabel(ui.draftConfig.midTier.model),
+        providerId: ui.draftConfig.midTier.providerId || ui.draftConfig.bottomTier.providerId,
+        relayModel: (ui.draftConfig.midTier.relayModel || '').trim(),
+        reasoningEffort: ui.draftConfig.midTier.reasoningEffort || 'high',
       },
       bottomTier: {
         providerId: ui.draftConfig.bottomTier.providerId,
@@ -2168,7 +2189,9 @@ function renderLandingView() {
   const topLabel = cfg.topTier?.label || cfg.topTier?.model || 'Gemini 4 Neon (High)';
   const midLabel = cfg.midTier?.enabledMode === 'off'
     ? '已关闭'
-    : `${cfg.midTier?.label || cfg.midTier?.model || 'Gemini 4 Hydrogen'} (${cfg.midTier?.enabledMode === 'always' ? '常驻' : '自动'})`;
+    : cfg.midTier?.backend === 'relay'
+      ? `其他·${cfg.midTier?.relayModel || cfg.bottomTier?.model || '中转站'} (${cfg.midTier?.enabledMode === 'always' ? '常驻' : '自动'})`
+      : `${cfg.midTier?.label || cfg.midTier?.model || 'Gemini 4 Hydrogen'} (${cfg.midTier?.enabledMode === 'always' ? '常驻' : '自动'})`;
   const bottomProvider = ui.serverState.providers.find((p) => p.id === cfg.bottomTier?.providerId);
   const bottomLabel = `${bottomProvider?.displayName || cfg.bottomTier?.providerId || '中转站'} · ${cfg.bottomTier?.model || '未选模型'} (${reasoningLabel(cfg.bottomTier?.reasoningEffort)})`;
   const hasKey = bottomProvider ? Boolean(bottomProvider.hasApiKey) : false;
@@ -2664,6 +2687,18 @@ function handleActionElement(target) {
     }
     case 'set-mid-mode':
       setNestedConfig('midTier.enabledMode', target.getAttribute('data-value'));
+      render();
+      break;
+    case 'set-mid-backend':
+      setNestedConfig('midTier.backend', target.getAttribute('data-value') === 'relay' ? 'relay' : 'agy');
+      render();
+      break;
+    case 'set-mid-reasoning':
+      setNestedConfig('midTier.reasoningEffort', target.getAttribute('data-value'));
+      render();
+      break;
+    case 'toggle-mid-custom-model':
+      ui.midCustomModelMode = !ui.midCustomModelMode;
       render();
       break;
     case 'set-reasoning':

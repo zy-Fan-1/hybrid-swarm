@@ -239,19 +239,19 @@ export function getHiveLayoutMeta(swarmView, graphUi) {
 
   const hasSecondRing = cells.length > 6;
   const W = 640;
-  const H = hasSecondRing ? 430 : 350;
+  const H = hasSecondRing ? 496 : 384;
   const baseCx = W / 2;
   const baseCy = H / 2;
 
   const coordOff = getNodeOffset(graphUi, 'hive', 'coordinator');
-  const coordPos = clampNodeCoord(baseCx + coordOff.x, baseCy + coordOff.y, W, H, 56, 54);
+  const coordPos = clampNodeCoord(baseCx + coordOff.x, baseCy + coordOff.y, W, H, 58, HIVE_HEX_R + 6);
 
   const slotsAxial = [...HEX_RING1_AXIAL, ...HEX_RING2_AXIAL];
   const cellNodes = cells.map((cell, idx) => {
     const ax = slotsAxial[idx] || { q: idx - 12, r: 2 };
     const base = axialToPixel(ax.q, ax.r, baseCx, baseCy);
     const off = getNodeOffset(graphUi, 'hive', cell.id);
-    const pos = clampNodeCoord(base.x + off.x, base.y + off.y, W, H, 56, 54);
+    const pos = clampNodeCoord(base.x + off.x, base.y + off.y, W, H, 58, HIVE_HEX_R + 6);
     return {
       ...cell,
       baseX: base.x,
@@ -294,8 +294,8 @@ export function computeHiveSnap(swarmView, graphUi, movingNodeId, rawOffset) {
     movingNode.baseY + (rawOffset?.y || 0),
     W,
     H,
-    56,
-    54
+    58,
+    HIVE_HEX_R + 6
   );
   const clampedRawOffset = {
     x: Math.round((target.x - movingNode.baseX) * 10) / 10,
@@ -323,7 +323,7 @@ export function computeHiveSnap(swarmView, graphUi, movingNodeId, rawOffset) {
     const key = `${q},${r}`;
     if (candidateMap.has(key)) return;
     const pt = axialToPixel(q, r, baseCx, baseCy);
-    if (pt.x < 54 || pt.x > W - 54 || pt.y < 52 || pt.y > H - 52) return;
+    if (pt.x < 56 || pt.x > W - 56 || pt.y < HIVE_HEX_R + 4 || pt.y > H - (HIVE_HEX_R + 4)) return;
     // 检查是否被其他节点占据
     const occupied = others.some((o) => Math.hypot(o.x - pt.x, o.y - pt.y) < HIVE_HEX_STEP * 0.65);
     if (!occupied) {

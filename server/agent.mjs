@@ -678,8 +678,13 @@ export class RelayAgentManager {
       throw new Error(`workdir 不存在或不是目录: ${workdir}`);
     }
 
+    const tier = params?.tier === "mid" ? "mid" : "bottom";
     const bt = this.store.config.bottomTier;
-    const providerId = String(params.providerId || bt.providerId || "").trim();
+    const mt = this.store.config.midTier;
+    const useMidDefaults = tier === "mid" && mt?.backend === "relay";
+    const providerId = String(
+      params.providerId || (useMidDefaults ? mt.providerId : "") || bt.providerId || ""
+    ).trim();
     const provider = this.store.getProviderById(providerId);
     if (!provider) {
       throw new Error(`未找到中转站 providerId="${providerId}"，请在 Hybrid Swarm 面板中配置。`);
@@ -696,14 +701,23 @@ export class RelayAgentManager {
     }
 
     const mode = VALID_WORKER_MODES.has(params.mode) ? params.mode : bt.defaultMode;
-    const model = String(params.model || bt.model || provider.defaultModel || provider.models[0] || "").trim();
+    const model = String(
+      params.model ||
+        (useMidDefaults ? mt.relayModel : "") ||
+        bt.model ||
+        provider.defaultModel ||
+        provider.models[0] ||
+        ""
+    ).trim();
     if (!model) {
       throw new Error(`中转站 "${provider.id}" 未指定可用模型，请传入 model 或在面板配置默认模型。`);
     }
 
     const reasoningEffort = VALID_REASONING_EFFORTS.has(params.reasoningEffort)
       ? params.reasoningEffort
-      : bt.reasoningEffort;
+      : useMidDefaults && VALID_REASONING_EFFORTS.has(mt.reasoningEffort)
+        ? mt.reasoningEffort
+        : bt.reasoningEffort;
 
     const maxSteps = Math.max(1, Math.min(60, Math.round(Number(params.maxSteps) || bt.maxSteps || 20)));
     const rawSessionId = String(params.sessionId || "").trim();
@@ -744,6 +758,7 @@ export class RelayAgentManager {
       id: workerId,
       swarmId: targetSwarmId,
       ...(threadId ? { threadId } : {}),
+      tier,
       name,
       task,
       status: "running",
