@@ -25,8 +25,8 @@ const BINARY_EXTENSIONS = new Set([
   ".sqlite", ".db", ".lockb",
 ]);
 
-const MAX_READ_LINES = 400;
-const MAX_READ_BYTES = 32 * 1024;
+const MAX_READ_LINES = 600;
+const MAX_READ_BYTES = 48 * 1024;
 const MAX_SINGLE_LINE_BYTES = 16 * 1024;
 const MAX_READ_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_FILE_SIZE_BYTES = 10 * 1024 * 1024;
@@ -249,7 +249,7 @@ function readFileTool(workdir, args = {}) {
   }
 
   // 为头部说明预留字节预算，确保最终返回字符串总字节数严格不超过 MAX_READ_BYTES
-  const worstCaseHeader = `File: ${relPath} (lines ${startLine}-${endLine} of ${totalLines}) [达到 32KB 上限截断，可传 startLine=${endLine + 1} 继续读取]\n`;
+  const worstCaseHeader = `File: ${relPath} (lines ${startLine}-${endLine} of ${totalLines}) [达到 48KB 上限截断，可传 startLine=${endLine + 1} 继续读取]\n`;
   const headerReserve = Math.min(MAX_READ_BYTES - 1024, Buffer.byteLength(worstCaseHeader, "utf8") + 32);
   const maxBodyBytes = Math.max(1024, MAX_READ_BYTES - headerReserve);
 
@@ -284,14 +284,14 @@ function readFileTool(workdir, args = {}) {
 
   const moreLines = actualEnd < totalLines;
   const note = byteTruncated
-    ? ` [达到 32KB 上限截断，可传 startLine=${actualEnd + 1} 继续读取]`
+    ? ` [达到 48KB 上限截断，可传 startLine=${actualEnd + 1} 继续读取]`
     : moreLines
       ? ` [可传 startLine=${actualEnd + 1} 继续读取]`
       : "";
 
   const result = `File: ${relPath} (lines ${startLine}-${actualEnd} of ${totalLines})${note}\n${linesOut.join("\n")}`;
   if (Buffer.byteLength(result, "utf8") > MAX_READ_BYTES) {
-    return truncateUtf8Bytes(result, MAX_READ_BYTES, "\n... [达到 32KB 上限已截断]");
+    return truncateUtf8Bytes(result, MAX_READ_BYTES, "\n... [达到 48KB 上限已截断]");
   }
   return result;
 }
@@ -456,7 +456,26 @@ function grepSearchTool(workdir, args = {}) {
   return `Matches (${matches.length}${truncated ? ", truncated at maxMatches" : ""}, scanned ${filesScanned} files):\n${matches.join("\n")}`;
 }
 
-function writeFileTool(workdir, args = {}, modifiedFiles) {
+/** 统计字符串内容行数（空串按 0 行计，否则按换行切分） */
+function countContentLines(str) {
+  if (typeof str !== "string" || str.length === 0) return 0;
+  return str.split(/\r?\n/).length;
+}
+
+/**
+ * 将某文件的增删行数累加到 fileStats（Map<relPath, { path, added, removed }>）。
+ * 未传入 fileStats（或非 Map）时静默跳过，保证向后兼容。
+ */
+function accumulateFileStat(fileStats, relPath, added, removed) {
+  if (!(fileStats instanceof Map) || !relPath) return;
+  const cur = fileStats.get(relPath) || { path: relPath, added: 0, removed: 0 };
+  cur.path = relPath;
+  cur.added += Math.max(0, Math.round(Number(added) || 0));
+  cur.removed += Math.max(0, Math.round(Number(removed) || 0));
+  fileStats.set(relPath, cur);
+}
+
+function writeFileTool(workdir, args = {}, modifiedFiles, fileStats) {
   if (!args.path) throw new Error("write_file 需要提供 path 参数");
   if (typeof args.content !== "string") throw new Error("write_file 需要提供字符串类型的 content 参数");
 
@@ -466,30 +485,44 @@ function writeFileTool(workdir, args = {}, modifiedFiles) {
   // 创建目录后再二次校验路径安全性
   resolveSafePath(workdir, args.path);
 
+  // 写入前读取旧内容行数，用于估算增删行数
+  const existed = fs.existsSync(absPath);
+  let oldLines = 0;
+  if (existed) {
+    try {
+      oldLines = countContentLines(fs.readFileSync(absPath, "utf8"));
+    } catch {
+      oldLines = 0;
+    }
+  }
+  const newLines = countContentLines(args.content);
+
   fs.writeFileSync(absPath, args.content, "utf8");
   modifiedFiles.add(relPath);
-  const lineCount = args.content.split(/\r?\n/).length;
+
+  // 统计行级增删：新文件按新增行数累加；已存在文件按行数差估算 added/removed
+  if (existed) {
+    accumulateFileStat(fileStats, relPath, Math.max(0, newLines - oldLines), Math.max(0, oldLines - newLines));
+  } else {
+    accumulateFileStat(fileStats, relPath, newLines, 0);
+  }
+
+  const lineCount = newLines;
   return `Successfully wrote ${relPath} (${Buffer.byteLength(args.content, "utf8")} bytes, ${lineCount} lines).`;
 }
 
-function editFileTool(workdir, args = {}, modifiedFiles) {
-  if (!args.path) throw new Error("edit_file 需要提供 path 参数");
-  if (typeof args.target !== "string" || args.target.length === 0) {
-    throw new Error("edit_file 的 target 不能为空");
+function applySingleTextEdit(content, relPath, rawEdit, labelPrefix = "") {
+  const target = rawEdit?.target;
+  const replacement = rawEdit?.replacement;
+  if (typeof target !== "string" || target.length === 0) {
+    throw new Error(`${labelPrefix}edit_file 的 target 不能为空`);
   }
-  if (typeof args.replacement !== "string") {
-    throw new Error("edit_file 需要提供字符串类型的 replacement 参数");
+  if (typeof replacement !== "string") {
+    throw new Error(`${labelPrefix}edit_file 需要提供字符串类型的 replacement 参数`);
   }
 
-  const { absPath, relPath } = resolveSafePath(workdir, args.path);
-  if (!fs.existsSync(absPath)) {
-    throw new Error(`文件不存在: ${relPath}`);
-  }
-  const content = fs.readFileSync(absPath, "utf8");
-
-  // 兼容行尾差异：优先精确匹配，若失败且含 CRLF 则尝试规范化换行
-  let searchTarget = args.target;
-  let replaceWith = args.replacement;
+  let searchTarget = target;
+  let replaceWith = replacement;
   let idx = content.indexOf(searchTarget);
 
   if (idx === -1 && content.includes("\r\n") && !searchTarget.includes("\r\n") && searchTarget.includes("\n")) {
@@ -503,18 +536,19 @@ function editFileTool(workdir, args = {}, modifiedFiles) {
   }
 
   if (idx === -1) {
-    throw new Error(`edit_file 失败：在 ${relPath} 中未找到完全匹配的 target 文本。请先 read_file 核对精确上下文与缩进。`);
+    throw new Error(
+      `${labelPrefix}edit_file 失败：在 ${relPath} 中未找到完全匹配的 target 文本。请先 read_file 核对精确上下文与缩进。`
+    );
   }
 
-  // 检查是否有多处匹配
   const secondIdx = content.indexOf(searchTarget, idx + searchTarget.length);
   let nextContent;
   let replacedCount = 1;
-  if (secondIdx !== -1 && args.replaceAll !== true) {
+  if (secondIdx !== -1 && rawEdit.replaceAll !== true) {
     throw new Error(
-      `edit_file 失败：target 在 ${relPath} 中出现多处匹配，为避免误改请补充更多上下文行，或传 replaceAll: true。`
+      `${labelPrefix}edit_file 失败：target 在 ${relPath} 中出现多处匹配，为避免误改请补充更多上下文行，或传 replaceAll: true。`
     );
-  } else if (secondIdx !== -1 && args.replaceAll === true) {
+  } else if (secondIdx !== -1 && rawEdit.replaceAll === true) {
     const parts = content.split(searchTarget);
     replacedCount = parts.length - 1;
     nextContent = parts.join(replaceWith);
@@ -522,9 +556,53 @@ function editFileTool(workdir, args = {}, modifiedFiles) {
     nextContent = content.slice(0, idx) + replaceWith + content.slice(idx + searchTarget.length);
   }
 
-  fs.writeFileSync(absPath, nextContent, "utf8");
+  const searchLines = countContentLines(searchTarget);
+  const replaceLines = countContentLines(replaceWith);
+  const added = Math.max(0, replaceLines - searchLines) * replacedCount;
+  const removed = Math.max(0, searchLines - replaceLines) * replacedCount;
+  return { nextContent, replacedCount, added, removed };
+}
+
+function editFileTool(workdir, args = {}, modifiedFiles, fileStats) {
+  if (!args.path) throw new Error("edit_file 需要提供 path 参数");
+
+  const hasBatch = Array.isArray(args.edits) && args.edits.length > 0;
+  const editItems = hasBatch
+    ? args.edits
+    : [{ target: args.target, replacement: args.replacement, replaceAll: args.replaceAll }];
+
+  const { absPath, relPath } = resolveSafePath(workdir, args.path);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`文件不存在: ${relPath}`);
+  }
+  const originalContent = fs.readFileSync(absPath, "utf8");
+
+  // 原子批量应用：任一条校验失败则整体不落盘，避免留下半成品文件
+  let workingContent = originalContent;
+  let totalReplaced = 0;
+  let totalAdded = 0;
+  let totalRemoved = 0;
+
+  for (let i = 0; i < editItems.length; i++) {
+    const prefix = hasBatch ? `[第 ${i + 1}/${editItems.length} 处] ` : "";
+    const applied = applySingleTextEdit(workingContent, relPath, editItems[i], prefix);
+    workingContent = applied.nextContent;
+    totalReplaced += applied.replacedCount;
+    totalAdded += applied.added;
+    totalRemoved += applied.removed;
+  }
+
+  fs.writeFileSync(absPath, workingContent, "utf8");
   modifiedFiles.add(relPath);
-  return `Successfully edited ${relPath} (replaced ${replacedCount} occurrence${replacedCount > 1 ? "s" : ""}).`;
+
+  if (fileStats instanceof Map) {
+    accumulateFileStat(fileStats, relPath, totalAdded, totalRemoved);
+  }
+
+  if (hasBatch) {
+    return `Successfully applied ${editItems.length} edits to ${relPath} (replaced ${totalReplaced} occurrence${totalReplaced > 1 ? "s" : ""}, +${totalAdded}/-${totalRemoved} lines).`;
+  }
+  return `Successfully edited ${relPath} (replaced ${totalReplaced} occurrence${totalReplaced > 1 ? "s" : ""}).`;
 }
 
 function killProcessTree(child) {
@@ -654,7 +732,7 @@ const READ_ONLY_TOOL_SCHEMAS = [
     type: "function",
     function: {
       name: "read_file",
-      description: "按行号读取工作目录内的文本文件（单次最多 400 行 / 32KB）。",
+      description: "按行号读取工作目录内的文本文件（单次最多 600 行 / 48KB）。",
       parameters: {
         type: "object",
         properties: {
@@ -719,16 +797,29 @@ const WRITE_TOOL_SCHEMAS = [
     type: "function",
     function: {
       name: "edit_file",
-      description: "对工作目录内的文本文件执行精确文本替换；未找到精确匹配或存在歧义时会报错。",
+      description: "对工作目录内的文本文件执行精确文本替换；支持单处 target/replacement 或传 edits 数组原子批量修改同一文件的多处位置（任一失败则整文件回滚）。",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "文件路径（相对于工作目录）" },
-          target: { type: "string", description: "需要被替换的原文片段（需精确匹配）" },
-          replacement: { type: "string", description: "替换后的新内容" },
+          target: { type: "string", description: "单处修改时：需要被替换的原文片段（需精确匹配）" },
+          replacement: { type: "string", description: "单处修改时：替换后的新内容" },
           replaceAll: { type: "boolean", description: "是否替换全部匹配，默认 false" },
+          edits: {
+            type: "array",
+            description: "多处修改时：按顺序原子应用的编辑列表（优先用于同一文件多处改动以节省步数）",
+            items: {
+              type: "object",
+              properties: {
+                target: { type: "string", description: "原文片段（需精确匹配）" },
+                replacement: { type: "string", description: "替换后的新内容" },
+                replaceAll: { type: "boolean", description: "是否替换全部匹配，默认 false" },
+              },
+              required: ["target", "replacement"],
+            },
+          },
         },
-        required: ["path", "target", "replacement"],
+        required: ["path"],
       },
     },
   },
@@ -769,6 +860,7 @@ export async function executeWorkspaceTool({
   args,
   signal,
   modifiedFiles,
+  fileStats,
   supportsVision = true,
 }) {
   if (WRITE_ONLY_NAMES.has(toolName) && mode !== "workspace-write") {
@@ -788,9 +880,9 @@ export async function executeWorkspaceTool({
     case "grep_search":
       return grepSearchTool(workdir, args);
     case "write_file":
-      return writeFileTool(workdir, args, modifiedFiles);
+      return writeFileTool(workdir, args, modifiedFiles, fileStats);
     case "edit_file":
-      return editFileTool(workdir, args, modifiedFiles);
+      return editFileTool(workdir, args, modifiedFiles, fileStats);
     case "run_command":
       return await runCommandTool(workdir, args, signal);
     default:

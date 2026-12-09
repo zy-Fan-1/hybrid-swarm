@@ -7,9 +7,9 @@ import { VALID_REASONING_EFFORTS, VALID_WORKER_MODES } from "./store.mjs";
 
 const REASONING_SEND_VALUES = new Set(["low", "high", "max"]);
 const RETRYABLE_STATUS_CODES = new Set([429, 502, 503, 504, 524]);
-const RETRY_DELAYS_MS = [1500, 3500];
-const KEEP_RECENT_TOOL_MESSAGES = 4;
-const TOOL_FOLD_CHAR_THRESHOLD = 2000;
+const RETRY_DELAYS_MS = [1500, 3500, 7000];
+const KEEP_RECENT_TOOL_MESSAGES = 12;
+const TOOL_FOLD_CHAR_THRESHOLD = 14000;
 const KEEP_RECENT_IMAGE_STEPS = 4;
 const COMPACTION_THRESHOLD_RATIO = 0.8;
 const IMAGE_ESTIMATED_CHARS = 3000;
@@ -38,7 +38,7 @@ function buildSystemPrompt(mode, workdir, supportsVision = true) {
     `可用工具：${readToolsList}、write_file、edit_file、run_command。`,
     "核心要求：",
     "1. 修改任何文件前先用 read_file / grep_search 核对上下文与项目约定，严禁盲改。",
-    "2. 优先使用 edit_file 执行小而精准的定向修改，避免无必要地重写整文件。",
+    "2. 优先使用 edit_file 执行精准定向修改；若同一文件有多处改动，优先传 edits 数组一次原子改完，节省工具步数。",
     "3. 修改完成后，尽量通过 run_command（如语法检查、构建、单测）或 read_file 核验改动结果。",
     "4. 最终回复中清晰列出：修改的文件列表、关键改动摘要、验证命令与结果。",
   ].join("\n");
@@ -62,7 +62,9 @@ function summarizeToolCall(name, args) {
     case "write_file":
       return `write_file(${args.path || ""})`;
     case "edit_file":
-      return `edit_file(${args.path || ""})`;
+      return Array.isArray(args.edits) && args.edits.length > 0
+        ? `edit_file(${args.path || ""}, ${args.edits.length} edits)`
+        : `edit_file(${args.path || ""})`;
     case "run_command":
       return `run_command(${String(args.command || "").slice(0, 80)})`;
     default:
@@ -224,41 +226,69 @@ function sumMessagesChars(messages) {
 }
 
 /**
- * 第一层零成本轻折叠（每步 API 调用前执行）：
- * 1. 保留最近 4 条 role: "tool" 原文；更早且超过 2000 字符的工具输出折叠为单行占位符
- * 2. 跟踪多模态 image_url 块：仅保留最近 maxRequestImages 张且距离当前不超过 4 步的图片，其余折叠为文本占位符
+ * 第一层零成本自适应轻折叠（每步 API 调用前执行）：
+ * 1. 按当前上下文占用率自适应保留工具原文（轻载 <35% 保留最近 12 条/14KB，中载 <60% 保留 8 条/6KB，高压 >=60% 保留 4 条/2.5KB）
+ * 2. 对 read_file 原文给予额外 1.5x 保留窗口，避免刚读完源码准备 edit_file 就被折掉
+ * 3. 跟踪多模态 image_url 块：仅保留最近 maxRequestImages 张且距离当前不超过 4 步的图片，其余折叠为文本占位符
  */
-function foldOldMessages(messages, maxRequestImages = 16) {
-  if (!Array.isArray(messages) || messages.length === 0) return;
+function foldOldMessages(messages, optionsOrMaxImages = 16) {
+  if (!Array.isArray(messages) || messages.length === 0) return { foldedCount: 0, foldedChars: 0 };
 
-  // 1) 折叠早期长工具输出
+  const opts =
+    typeof optionsOrMaxImages === "object" && optionsOrMaxImages !== null
+      ? optionsOrMaxImages
+      : { maxRequestImages: optionsOrMaxImages };
+  const maxRequestImages = Math.max(1, Number(opts.maxRequestImages) || 16);
+  const contextWindow = Number(opts.contextWindow) || 800000;
+  const beforeChars = sumMessagesChars(messages);
+  const currentTokens = Number(opts.currentTokens) > 0 ? Number(opts.currentTokens) : Math.round(beforeChars / 3.2);
+  const ratio = contextWindow > 0 ? currentTokens / contextWindow : 0;
+
+  let keepRecent = KEEP_RECENT_TOOL_MESSAGES;
+  let charThreshold = TOOL_FOLD_CHAR_THRESHOLD;
+  if (ratio >= 0.6) {
+    keepRecent = 4;
+    charThreshold = 2500;
+  } else if (ratio >= 0.35) {
+    keepRecent = 8;
+    charThreshold = 6000;
+  }
+  const readFileKeepRecent = Math.round(keepRecent * 1.5);
+
+  let foldedCount = 0;
+
+  // 1) 折叠早期长工具输出（优先保护近期 read_file 原文）
   const toolIndices = [];
   for (let i = 0; i < messages.length; i++) {
     if (messages[i]?.role === "tool") {
       toolIndices.push(i);
     }
   }
-  if (toolIndices.length > KEEP_RECENT_TOOL_MESSAGES) {
-    const olderToolIndices = toolIndices.slice(0, toolIndices.length - KEEP_RECENT_TOOL_MESSAGES);
-    for (const idx of olderToolIndices) {
-      const msg = messages[idx];
-      if (
-        typeof msg?.content === "string" &&
-        msg.content.length > TOOL_FOLD_CHAR_THRESHOLD &&
-        !msg.content.startsWith("[历史工具输出已折叠:")
-      ) {
-        const toolName = msg.name || "tool";
-        const firstNonEmpty =
-          msg.content
-            .split(/\r?\n/)
-            .find((l) => l.trim().length > 0)
-            ?.trim()
-            .slice(0, 120) || "";
-        messages[idx] = {
-          ...msg,
-          content: `[历史工具输出已折叠: ${toolName} 原长 ${msg.content.length} 字符 | 首行: ${firstNonEmpty}；如需原文请重新调用工具]`,
-        };
-      }
+  const totalTools = toolIndices.length;
+  for (let pos = 0; pos < totalTools; pos++) {
+    const idx = toolIndices[pos];
+    const msg = messages[idx];
+    const toolName = msg?.name || "tool";
+    const distanceFromEnd = totalTools - 1 - pos;
+    const effectiveKeep = toolName === "read_file" ? readFileKeepRecent : keepRecent;
+    if (distanceFromEnd < effectiveKeep) continue;
+
+    if (
+      typeof msg?.content === "string" &&
+      msg.content.length > charThreshold &&
+      !msg.content.startsWith("[历史工具输出已折叠:")
+    ) {
+      const firstNonEmpty =
+        msg.content
+          .split(/\r?\n/)
+          .find((l) => l.trim().length > 0)
+          ?.trim()
+          .slice(0, 120) || "";
+      messages[idx] = {
+        ...msg,
+        content: `[历史工具输出已折叠: ${toolName} 原长 ${msg.content.length} 字符 | 首行: ${firstNonEmpty}；如需原文请重新调用工具]`,
+      };
+      foldedCount++;
     }
   }
 
@@ -298,7 +328,9 @@ function foldOldMessages(messages, maxRequestImages = 16) {
     }
   }
 
-  if (imageRefs.length === 0) return;
+  if (imageRefs.length === 0) {
+    return { foldedCount, foldedChars: beforeChars - sumMessagesChars(messages) };
+  }
 
   const toFold = new Set();
   const recentRefs = [];
@@ -318,7 +350,9 @@ function foldOldMessages(messages, maxRequestImages = 16) {
     }
   }
 
-  if (toFold.size === 0) return;
+  if (toFold.size === 0) {
+    return { foldedCount, foldedChars: beforeChars - sumMessagesChars(messages) };
+  }
 
   const clonedMessages = new Set();
   for (const ref of toFold) {
@@ -333,7 +367,10 @@ function foldOldMessages(messages, maxRequestImages = 16) {
       type: "text",
       text: `[历史图片已折叠: ${ref.label}，如需复看请重新调用 read_image]`,
     };
+    foldedCount++;
   }
+
+  return { foldedCount, foldedChars: beforeChars - sumMessagesChars(messages) };
 }
 
 /**
@@ -701,9 +738,12 @@ export class RelayAgentManager {
       this.store.ensureSwarm(targetSwarmId, { title: params.swarmTitle, activate: false });
     }
 
+    const threadId = typeof params.threadId === "string" && params.threadId.trim() ? params.threadId.trim() : null;
+
     const worker = {
       id: workerId,
       swarmId: targetSwarmId,
+      ...(threadId ? { threadId } : {}),
       name,
       task,
       status: "running",
@@ -747,6 +787,7 @@ export class RelayAgentManager {
         ? `基于会话 ${sessionId} 发起返工（${model} / ${reasoningEffort}）：${taskFirstLine}`
         : `派发${mode === "workspace-write" ? "改码" : "只读"}任务（${model} / ${reasoningEffort}）：${taskFirstLine}`,
       workerId,
+      ...(threadId ? { threadId } : {}),
     });
 
     const controller = new AbortController();
@@ -880,6 +921,15 @@ export class RelayAgentManager {
   async _runWorkerLoop({ worker, provider, apiKey, controller, initialImages = [] }) {
     const startTs = Date.now();
     const modifiedFiles = new Set(worker.modifiedFiles);
+    // 真实指标采集：fileStats 记录每个文件的增删行数；contextStats 记录折叠/压缩统计
+    const fileStats = new Map();
+    worker.fileStats = [];
+    worker.contextStats = {
+      foldedCount: 0,
+      foldedChars: 0,
+      preFoldPeakTokens: 0,
+      compactedFromTokens: 0,
+    };
     const supportsVision = provider.supportsVision !== false;
     const contextWindow = Number(provider.contextWindow) || 800000;
     const maxRequestImages = Number(provider.maxRequestImages) || 16;
@@ -947,8 +997,22 @@ export class RelayAgentManager {
 
         worker.steps = step;
 
-        // Tier 1：零成本轻折叠（折叠早期长工具输出与超过 4 步/超限的历史图片）
-        foldOldMessages(messages, maxRequestImages);
+        // Tier 1：零成本自适应轻折叠（按上下文占用率动态调整阈值，保护近期 read_file 原文）
+        const preFoldChars = sumMessagesChars(messages);
+        const preFoldTokens = Math.round(preFoldChars / 3.2);
+        const foldResult = foldOldMessages(messages, {
+          maxRequestImages,
+          contextWindow,
+          currentTokens: preFoldTokens,
+        });
+        if (foldResult && foldResult.foldedCount > 0) {
+          worker.contextStats.preFoldPeakTokens = Math.max(
+            worker.contextStats.preFoldPeakTokens,
+            preFoldTokens,
+          );
+          worker.contextStats.foldedCount += foldResult.foldedCount;
+          worker.contextStats.foldedChars += Math.max(0, foldResult.foldedChars || 0);
+        }
 
         // 估算当前上下文占用并更新实时指标
         let estimatedTokens =
@@ -974,6 +1038,13 @@ export class RelayAgentManager {
               contextWindow,
             });
             if (compacted) {
+              // 记录压缩前的 token 量（优先使用 lastPromptTokens，否则用估算值）
+              const compactedFromTokens = worker.lastPromptTokens > 0 ? worker.lastPromptTokens : estimatedTokens;
+              worker.contextStats.compactedFromTokens = compactedFromTokens;
+              worker.contextStats.preFoldPeakTokens = Math.max(
+                worker.contextStats.preFoldPeakTokens,
+                compactedFromTokens,
+              );
               messages = compacted;
               lastKnownPromptTokens = 0;
               lastUsageMsgCount = 0;
@@ -1122,6 +1193,7 @@ export class RelayAgentManager {
                 args: parsedArgs,
                 signal: controller.signal,
                 modifiedFiles,
+                fileStats,
                 supportsVision,
               });
             } catch (err) {
@@ -1133,6 +1205,7 @@ export class RelayAgentManager {
           }
 
           worker.modifiedFiles = Array.from(modifiedFiles);
+          worker.fileStats = Array.from(fileStats.values());
 
           let outputStr;
           if (toolOutput && typeof toolOutput === "object" && toolOutput.__isImageResult === true) {
@@ -1173,7 +1246,17 @@ export class RelayAgentManager {
 
       // 若达到 maxSteps 仍未自然结束，做一次无工具收尾总结
       if (!completed && !controller.signal.aborted) {
-        foldOldMessages(messages, maxRequestImages);
+        const tailPreFoldChars = sumMessagesChars(messages);
+        const tailPreFoldTokens = Math.round(tailPreFoldChars / 3.2);
+        const tailFold = foldOldMessages(messages, maxRequestImages);
+        if (tailFold && tailFold.foldedCount > 0) {
+          worker.contextStats.preFoldPeakTokens = Math.max(
+            worker.contextStats.preFoldPeakTokens,
+            tailPreFoldTokens,
+          );
+          worker.contextStats.foldedCount += tailFold.foldedCount;
+          worker.contextStats.foldedChars += Math.max(0, tailFold.foldedChars || 0);
+        }
         messages.push({
           role: "user",
           content: "已达到最大工具调用步数限制。请不再调用工具，立即基于已收集的事实给出完整总结。",
@@ -1219,6 +1302,7 @@ export class RelayAgentManager {
       }
 
       worker.modifiedFiles = Array.from(modifiedFiles);
+      worker.fileStats = Array.from(fileStats.values());
       worker.status = "done";
       worker.finishedAt = new Date().toISOString();
       worker.elapsedMs = Date.now() - startTs;
@@ -1251,6 +1335,7 @@ export class RelayAgentManager {
     } catch (err) {
       const isAbort = err?.isAbort || err?.name === "AbortError" || controller.signal.aborted;
       worker.modifiedFiles = Array.from(modifiedFiles);
+      worker.fileStats = Array.from(fileStats.values());
       worker.status = isAbort ? "aborted" : "error";
       worker.error = isAbort ? "任务已被中止" : String(err?.message || err);
       worker.finishedAt = new Date().toISOString();
@@ -1293,6 +1378,8 @@ export class RelayAgentManager {
         workerId: worker.id,
       });
     } finally {
+      // 兜底同步 fileStats，确保任何退出路径都能透出真实增删行数
+      worker.fileStats = Array.from(fileStats.values());
       if (slotAcquired) {
         this._releaseSlot();
       }

@@ -4,15 +4,15 @@ description: >-
   三层混合蜂群编排技能（Hybrid Swarm）。当用户调用 /hybrid-swarm、要求三层混合蜂群编排（Top/Mid/Bottom Tier / L1-L3 难度分级）、希望结合原生 Antigravity Swarm 与 OpenAI 兼容中转站底层 Coding Agent 并发开发/探索，或需要打开 Hybrid Swarm 模型与思考深度配置面板时使用。
 ---
 
-# Hybrid Swarm 三层混合蜂群编排指南（v0.4.0）
+# Hybrid Swarm 三层混合蜂群编排指南（v0.5.0）
 
 你正在作为 **Hybrid Swarm（三层混合蜂群）** 的总控协调者（Coordinator）运行。本插件完整兼容 Antigravity 原生 `/swarm` 能力，同时通过内置 MCP 服务 `hybrid-swarm_relay` 接入任意 OpenAI 兼容中转站作为底层并发 Coding Agent，并提供原生极简中文可视化控制台与交互式任务确认卡。
 
 ## 0. 原生 Swarm 完整兼容授权
 
-- 当用户调用 `/hybrid-swarm` 或明确要求三层混合编排时，**你有权且应当**在需要中层/多 Agent 协作时调用原生 `swarm` 工具（`status`、`models`、`add`、`model`、`kill`、`title`、`channel`）以及 `post_message`、`read_board`、`swarm_wait`。
-- 只要本次任务需要启动或协调原生蜂群，**必须先加载并严格遵循** `~/.gemini/antigravity/builtin/skills/native_swarm/SKILL.md` 的全部规则（包含看板汇报、`open_board` 链接输出、`[done]` 标记、以及按需配合 `swarm_pane` / `swarm_monitor` 等技能）。
-- **`monitor` 模型强制降配铁律**：启用原生 Swarm 的 `monitor`（`swarm_monitor`）时，**必须显式传入低成本模型**（统一使用 `gemini-4-hydrogen-low`，备选 `gemini-4-hydrogen-medium`），**严禁省略 `model` 参数**以免继承顶层 `Neon High` 挂机空耗配额；如用户不需要监控，或纯 L1 简单任务，严禁开启 `monitor`。
+- 当用户调用 `/hybrid-swarm` 或明确要求三层混合编排时，**你有权且应当**在需要中层/多 Agent 协作时调用原生 `swarm` 工具（`status`、`models`、`add`、`model`、`kill`、`title`、`channel`）以及 `post_message`、`read_board`、`swarm_wait` 作为 **L2 中层内置模型算力通道**。
+- **统一入口铁律（禁止露出官方 Swarm UI）**：调用原生 `swarm` 工具仅用于拉起和协调 L2 内置模型工人（遵守 `[done]` 收尾与模型配额规则）；**严禁向用户输出官方 `open_board`（`Open the Swarm UI`）链接**，也**严禁启动官方 `narrator` / `swarm_pane`**！所有可视化进度、蜂巢拓扑与成员详情一律统一通过本插件的 `open_dashboard` 与 `sync_swarm_topology` 在 **Hybrid Swarm 面板** 中呈现。
+- **默认零 `monitor` 铁律**：绝大多数任务（含纯 L1 与常规三层任务）**严禁开启 `monitor`（`swarm_monitor`）**，避免额外挂机空耗配额。仅在超长后台无人值守场景确实需要时才可启用，且**必须显式传入低成本模型**（`gemini-4-hydrogen-low`），严禁省略 `model` 参数。
 - **全中文硬规范**：凡调用原生 `swarm` 并写 `plan.json`（或调用 `sync_swarm_topology`）时，所有 `goal.title`、`goal.line`、`tasks`、`threads[].title`、`threads[].goal` **一律用简体中文编写**，消除原生蜂巢界面里的英文标题。
 - **短中文职责命名硬规范**：调用 `start_relay_worker` 或 `sync_swarm_topology` 时，所有底层工人与中层节点的 `name` **一律使用 2～6 个字的简短中文职责名**（如 `核心逻辑`、`单测编写`、`质检复核`、`坐标探路`），**严禁起冗长英文短横线名**，确保蜂巢、关系图与团队头像一眼可读。
 
@@ -33,7 +33,7 @@ description: >-
 
 ### L1 常规 / 轻量 / 体力活 → 底层中转站 DS（100% 优先派发）
 - **适用范围**：扫仓库坐标地图、按图纸写改常规代码、补全单测、写文档、跑测试并修复常规报错、批量查看截图/UI 走查等。
-- **路由规则**：**100% 优先派给底层中转站 DS**（通过 `start_relay_worker`、`wait_workers`、`get_worker_status`、`stop_worker` 调度），默认使用 `config.bottomTier`（默认 provider：`custom-relay`，默认模型：`deepseek-chat`，默认思考深度 `high`，较复杂的常规活可覆盖为 `max`，简单活可覆盖为 `low`/`off`），要求底层自测跑绿再交卷。
+- **路由规则**：**100% 优先派给底层中转站 DS**（通过 `start_relay_worker`、`wait_workers`、`get_worker_status`、`stop_worker` 调度），默认使用 `config.bottomTier`（默认 provider：`d1`，默认模型：`deepseek-v4.1-flash-1017`，默认思考深度 `high`，较复杂的常规活可覆盖为 `max`，简单活可覆盖为 `low`/`off`），要求底层自测跑绿再交卷。
 - **纯 L1 省额铁律**：**纯 L1 简单/轻量任务严禁开启原生 `/swarm`、中层 Hydrogen 或 `monitor`**，由顶层 1 轮派活 + 1 轮抽检 `git diff` 收尾即可。
 - **多模态视觉任务路由规则**：
   - 收录的底层中转站模型默认开启多模态（`supportsVision: true`，默认上下文 `800K`）；
@@ -45,10 +45,13 @@ description: >-
   - `"always"`：始终启用中层原生 Swarm Worker；
   - `"auto"`：中大型或复杂架构任务启用中层；小型/简单或纯 L1 任务且 `skipMidTierForSmallTasks` 为 `true` 时，**跳过中层**，直接走轻量双层流程（Top + Bottom Relay）以节省 AGY 配额；
   - `"never"` / `"off"`：不启用中层。
-- **调度方式**：使用 `swarm{action:"add", name:"<role>", model: config.midTier.model, brief:"..."}`（默认 `gemini-4-hydrogen-high`）精确拉起中层 Worker，负责棘手核心模块、复杂边界把关与验收。
+- **调度方式**：使用 `swarm{action:"add", name:"<role>", model: config.midTier.model, brief:"..."}`（默认 `gemini-4-hydrogen-high` 或轻量场景 `gemini-4-hydrogen-medium`）精确拉起中层 Worker，负责棘手核心模块、复杂边界把关与验收。
+- **L2 单轮闭环铁律（核心提效省额规则）**：派发 L2 中层复核/接管任务时，必须在 brief 中明确要求其在 **1 个完整工作轮次内闭环收口**——直接完成「`git diff` / 源码复核 → 发现小问题（如类型/样式/漏改/边界）就地修复 → 运行构建与自动化测试 → 一次性向顶层汇报完整结果与修改文件清单」，**严禁把琐碎小修再踢回底层反复拉扯**，也不做多余的寒暄轮次。
+- **权限边界提示**：原生 L2 中层 Worker 无 `hybrid-swarm_relay` MCP 写拓扑权限，中层验收完成后由顶层 `coordinator` 顺手调用一次 `sync_swarm_topology`（传入 `workdir` 与中层 `modifiedFiles`，服务端自动执行 `git diff --numstat` 补全真实增删行数）。
 
 ### L3 难度大 / 非常重要 → 顶层 Coordinator（Neon）
 - **适用范围**：架构与接口设计、点读核心 3～5 段源码、高危/核心算法把关、最终拍板与签收。
+- **精准行号切片派发（提效防返工）**：顶层在派发 L1 底层改码前，应先明确给出**精确文件路径、关键行号范围、接口契约/符号签名及期望验证命令**，并提示底层对同一文件的多处改动优先使用 `edit_file` 的批量 `edits[]` 原子提交，大幅降低底层来回读文件与多步试错开销。
 - **模型要求**：目标模型为 `config.topTier.model`（默认 `gemini-4-neon-high`）。若当前已处于活跃的原生 swarm 且你的当前模型与 `config.topTier.model` 不一致，向用户说明情况，并在合适时通过 `swarm{action:"model"}` 进行切换。
 - **严禁浪费顶层 Token**：绝不让顶层去批量读取大量文件、做重复性机械修改或直接吞多张高清大图。
 
@@ -71,10 +74,13 @@ description: >-
   4. **每道题必须给齐 `defaultValue` 推荐默认值与 `reason` 一句话推荐理由**，并在 `dispatchPreview` 中附上三层梯队调度预览，方便用户一键按推荐开工或微调后提交；
   5. 用户提交后，调用 `get_task_card`（或直接读取用户回传的结构化回复）获取 `answers` 与 `customNote` 再正式派活。
 
-## 5. 轻量拓扑同步（`sync_swarm_topology`）
+## 5. 轻量拓扑同步与线程精准绑定（`sync_swarm_topology`）
 
-- **小 / 中两级任务 0 次调用**：底层工人在 `start_relay_worker` 启动、带 `sessionId` 返工及终态完成时，服务端已 **100% 自动记账**到 `topology.json` 与 `swarmView`，无需额外调用 `sync_swarm_topology`。
-- **三层大任务顺手同步**：仅当开启含中层在内的三层大任务时，在**开工**与**收尾**顺手各调用 1 次 `sync_swarm_topology`，同步全中文的 `goal`（`title`、`line`）、`threads` 分组与中层 `members` 节点，让蜂巢与关系图视图清晰完整。
+- **小 / 中两级任务 0 次调用**：底层工人在 `start_relay_worker` 启动、带 `sessionId` 返工及终态完成时，服务端已 **100% 自动记账**到 `topology.json` 与 `swarmView`（同名角色的多轮返工自动聚合为同一成员的 `第 1 轮 / 第 2 轮`），无需额外调用 `sync_swarm_topology`。
+- **三层大任务顺手同步**：仅当开启含中层在内的三层大任务时，在**开工**与**收尾**顺手各调用 1 次 `sync_swarm_topology`：
+  - 传入全中文 `goal`（`title`、`line`）、`threads` 分组与中层 `members` 节点；
+  - 派发底层工人时在 `start_relay_worker` 中传入对应的 `threadId`，避免工人落入未分组；
+  - 收尾同步时传入 `workdir`，服务端会自动对仅填了 `modifiedFiles` 的中层节点执行 `git diff --numstat`，在 2×2 成员详情页中精准呈现 `+N / -M` 变更行数。
 
 ## 6. Phase 1 防幻觉铁律（CRITICAL）
 

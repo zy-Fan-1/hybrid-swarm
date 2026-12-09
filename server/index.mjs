@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -56,6 +57,83 @@ function parseCliArgs(argv) {
       uiHtml ||
       path.resolve(__dirname, "../ui/dist/app.html"),
   };
+}
+
+function collectGitNumstatForFiles(workdir, filePaths) {
+  if (!workdir || !Array.isArray(filePaths) || filePaths.length === 0) return [];
+  const absWorkdir = path.resolve(String(workdir));
+  if (!fs.existsSync(absWorkdir)) return [];
+
+  const normalizedTargets = [];
+  const seen = new Set();
+  for (const raw of filePaths) {
+    const clean = String(raw || "").trim().replace(/\\/g, "/");
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    normalizedTargets.push(clean);
+  }
+  if (normalizedTargets.length === 0) return [];
+
+  const statsMap = new Map();
+  try {
+    const out = execFileSync(
+      "git",
+      ["diff", "--numstat", "HEAD", "--", ...normalizedTargets],
+      {
+        cwd: absWorkdir,
+        encoding: "utf8",
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    );
+    for (const line of String(out || "").split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parts = line.split("\t");
+      if (parts.length < 3) continue;
+      const added = parts[0] === "-" ? 0 : Math.max(0, parseInt(parts[0], 10) || 0);
+      const removed = parts[1] === "-" ? 0 : Math.max(0, parseInt(parts[1], 10) || 0);
+      const filePath = parts.slice(2).join("\t").trim().replace(/\\/g, "/");
+      if (filePath) {
+        statsMap.set(filePath, { path: filePath, added, removed });
+      }
+    }
+  } catch {
+    // 非 Git 仓库或无 HEAD 时静默跳过，回退为本地文件行数统计
+  }
+
+  return normalizedTargets.map((rel) => {
+    const hit = statsMap.get(rel);
+    if (hit) return hit;
+    // 未追踪的新建文件：统计其总行数作为 added
+    try {
+      const fullPath = path.resolve(absWorkdir, rel);
+      if (fullPath.startsWith(absWorkdir) && fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        const content = fs.readFileSync(fullPath, "utf8");
+        const lines = content ? content.split(/\r?\n/).length : 0;
+        return { path: rel, added: lines, removed: 0 };
+      }
+    } catch {
+      // 忽略单文件读取错误
+    }
+    return { path: rel, added: 0, removed: 0 };
+  });
+}
+
+function enrichTopologyFileStats(args) {
+  if (!args || typeof args !== "object" || !args.workdir || !Array.isArray(args.members)) {
+    return args;
+  }
+  const members = args.members.map((m) => {
+    if (!m || typeof m !== "object") return m;
+    const hasStats = Array.isArray(m.fileStats) && m.fileStats.length > 0;
+    const hasModified = Array.isArray(m.modifiedFiles) && m.modifiedFiles.length > 0;
+    if (hasStats || !hasModified) return m;
+    const computed = collectGitNumstatForFiles(args.workdir, m.modifiedFiles);
+    if (computed.length === 0) return m;
+    return { ...m, fileStats: computed };
+  });
+  return { ...args, members };
 }
 
 function buildFallbackHtml(uiHtmlPath) {
@@ -244,7 +322,7 @@ async function main() {
   const server = new McpServer(
     {
       name: "hybrid-swarm-relay",
-      version: "0.4.1",
+      version: "0.5.0",
     },
     {
       capabilities: {
@@ -381,6 +459,7 @@ async function main() {
           .describe("可选，初始任务附带的工作区图片路径列表（最多 16 张，需中转站启用 supportsVision）"),
         swarmId: z.string().optional().describe("可选，传入当前会话 Conversation ID 以隔离归属到本会话专属蜂群"),
         swarmTitle: z.string().optional().describe("可选，本会话蜂群的简短中文标题"),
+        threadId: z.string().optional().describe("可选，将本工人绑定到指定线程分组 ID（与 sync_swarm_topology.threads[].id 对应）"),
         wait: z.boolean().optional().describe("是否同步等待该工人执行完成后再返回，默认 false"),
       },
     },
@@ -555,6 +634,27 @@ async function main() {
               threadId: z.string().optional(),
               latestMessage: z.string().optional(),
               workerId: z.string().optional(),
+              modifiedFiles: z.array(z.string()).optional(),
+              fileStats: z
+                .array(
+                  z.object({
+                    path: z.string(),
+                    added: z.number().optional(),
+                    removed: z.number().optional(),
+                  })
+                )
+                .optional(),
+              trace: z.array(z.any()).optional(),
+              usage: z
+                .object({
+                  promptTokens: z.number().optional(),
+                  completionTokens: z.number().optional(),
+                  totalTokens: z.number().optional(),
+                })
+                .optional(),
+              contextWindow: z.number().optional(),
+              lastPromptTokens: z.number().optional(),
+              contextStats: z.record(z.any()).optional(),
             })
           )
           .optional()
@@ -571,12 +671,17 @@ async function main() {
           .optional()
           .describe("顺手记录的一条中文动态事件"),
         swarmId: z.string().optional().describe("可选，传入当前会话 Conversation ID 以隔离归属到本会话专属蜂群"),
+        workdir: z
+          .string()
+          .optional()
+          .describe("可选，工作区根目录；若传入且成员仅提供 modifiedFiles 未提供 fileStats，自动调用 git diff --numstat 补全真实增删行数"),
         reset: z.boolean().optional().describe("是否先清空旧拓扑再写入，默认 false"),
       },
     },
     async (args) => {
       try {
-        const swarmView = store.syncTopology(args);
+        const enrichedArgs = enrichTopologyFileStats(args);
+        const swarmView = store.syncTopology(enrichedArgs);
         const safePayload = ensureWithinSizeBudget({ ok: true, swarmView });
         return {
           content: [

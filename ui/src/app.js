@@ -8,6 +8,7 @@ import { buildGraphScene, computeHiveSnap, renderGraphHoverCardContent, renderGr
 import { formatActorDisplayName, reasoningLabel } from './labels.js';
 import { renderTaskCard, ensureCardDraft } from './task-card.js';
 import { renderConfigTabView } from './config-tab.js';
+import { renderMemberDetailView } from './member-detail.js';
 
 const FALLBACK_AGY_MODELS = [
   { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)', group: 'Gemini 4 Neon' },
@@ -145,9 +146,10 @@ const ui = {
   isConfigDirty: false,
   customModelMode: false,
 
-  // Overview state
+  // Overview & Detail state
   completedAccordionOpen: false,
   expandedDetailTaskIds: new Set(),
+  selectedRunByMember: {}, // memberId -> runId (workerId)
 
   // Feed state
   feedSearch: '',
@@ -208,6 +210,7 @@ const ui = {
   pollInFlight: false,
   clearingWorkers: false,
   stoppingWorkerIds: new Set(),
+  reworkTargetId: null,
   reworkWorkerId: null,
   reworkPromptMap: {},
   reworkBusy: false,
@@ -254,8 +257,10 @@ function createFallbackSwarmView(cfg, workers) {
       contextWindow: w.contextWindow,
       lastPromptTokens: w.lastPromptTokens,
       contextUsagePct: w.contextUsagePct,
+      contextStats: w.contextStats,
       compactions: w.compactions,
       modifiedFiles: w.modifiedFiles,
+      fileStats: w.fileStats,
       finalOutput: w.finalOutput,
       error: w.error,
     })),
@@ -1360,23 +1365,43 @@ async function sendHybridSwarmLaunch() {
   }
 }
 
-async function sendRework(worker, mode = 'message') {
-  const note = (ui.reworkPromptMap[worker.id] || '').trim();
-  const instruction = note || '请基于上次输出继续检查并完善实现。';
-  const promptText = [
-    `请针对底层工人「${worker.name}」进行续聊返工：`,
-    `- sessionId: ${worker.sessionId || '(无)'}`,
-    `- 工作目录: ${worker.workdir || '(默认)'}`,
-    `- 中转站/模型: ${worker.providerId || ''}/${worker.model || ''} (reasoning: ${worker.reasoningEffort || 'high'})`,
-    `- 返工要求: ${instruction}`,
-    '请直接调用 `start_relay_worker` 并传入上述 `sessionId` 延续上下文执行。',
-  ].join('\n');
+async function sendRework(targetId, mode = 'message') {
+  const tid = typeof targetId === 'string' ? targetId : String(targetId?.id || '');
+  if (!tid) return;
+  const directWorker = ui.serverState.workers.find((w) => w.id === tid) || null;
+  const member = findMemberByIdOrName(tid);
+  const worker = directWorker || (member ? findWorkerForMember(member) : null);
+
+  const note = (ui.reworkPromptMap[tid] || '').trim();
+  let promptText;
+  if (worker) {
+    const instruction = note || '请基于上次输出继续检查并完善实现。';
+    promptText = [
+      `请针对底层工人「${worker.name}」进行续聊返工：`,
+      `- sessionId: ${worker.sessionId || '(无)'}`,
+      `- 工作目录: ${worker.workdir || '(默认)'}`,
+      `- 中转站/模型: ${worker.providerId || ''}/${worker.model || ''} (reasoning: ${worker.reasoningEffort || 'high'})`,
+      `- 返工要求: ${instruction}`,
+      '请直接调用 `start_relay_worker` 并传入上述 `sessionId` 延续上下文执行。',
+    ].join('\n');
+  } else {
+    const displayName = formatActorDisplayName(member?.name || member?.id || tid);
+    const roleDesc = member?.role || member?.duty || member?.title || member?.roleLabel || '';
+    const instruction = note || '请跟进当前进度、核查并完善相关实现。';
+    promptText = [
+      `请针对成员 @${displayName}${roleDesc ? `（${roleDesc}）` : ''} 进行跟进/返工：`,
+      `- 成员 ID: ${member?.id || tid}`,
+      `- 模型: ${member?.model || '(默认)'}`,
+      `- 跟进/返工要求: ${instruction}`,
+    ].join('\n');
+  }
 
   ui.reworkBusy = true;
   render();
   try {
     if (mode === 'context' && ui.hostCapabilities?.updateModelContext) {
       await app.updateModelContext({ content: [{ type: 'text', text: promptText }] });
+      ui.reworkTargetId = null;
       ui.reworkWorkerId = null;
       showToast('已将返工上下文附加到下一条对话消息', 'success');
     } else if (ui.hostCapabilities?.message) {
@@ -1386,8 +1411,9 @@ async function sendRework(worker, mode = 'message') {
       });
       if (res?.isError) showToast('宿主拒绝发送消息', 'error');
       else {
+        ui.reworkTargetId = null;
         ui.reworkWorkerId = null;
-        delete ui.reworkPromptMap[worker.id];
+        delete ui.reworkPromptMap[tid];
         showToast('已发送续聊返工指令到对话', 'success');
       }
     }
@@ -1433,9 +1459,13 @@ function findMemberByIdOrName(idOrName) {
   return members.find((m) => m.id === idOrName || m.name === idOrName) || null;
 }
 
-function findWorkerForMember(member) {
+function findWorkerForMember(member, preferredWorkerId = null) {
   if (!member) return null;
   const workers = ui.serverState.workers || [];
+  if (preferredWorkerId) {
+    const byRun = workers.find((w) => w.id === preferredWorkerId);
+    if (byRun) return byRun;
+  }
   if (member.workerId) {
     const exact = workers.find((w) => w.id === member.workerId);
     if (exact) return exact;
@@ -1465,7 +1495,11 @@ function renderDiffBadge(difficulty, tier) {
 
 function renderHeaderAndTabs() {
   const swarm = ui.serverState.swarmView;
-  const title = swarm?.goal?.title || 'Hybrid Swarm 控制台';
+  const swarms = Array.isArray(ui.serverState.swarms) ? ui.serverState.swarms : [];
+  const activeId = ui.selectedSwarmId || ui.serverState.activeSwarmId || 'default';
+  const current = swarms.find((s) => s.id === activeId) || swarms[0];
+  const canDelete = swarms.length > 1 && current && (current.runningWorkers || 0) === 0;
+  const fallbackTitle = swarm?.goal?.title || 'Hybrid Swarm 控制台';
   const eventsCount = (swarm?.events || []).length;
   const membersCount = (swarm?.members || []).length;
   const hasPendingCard = (ui.serverState.taskCards || []).some((c) => c.status === 'pending');
@@ -1475,7 +1509,54 @@ function renderHeaderAndTabs() {
     <header class="sw-header">
       <div class="sw-topbar">
         <div class="sw-topbar-left">
-          <h1 class="sw-title" title="${escapeHtml(title)}">${escapeHtml(title)}</h1>
+          <button
+            type="button"
+            class="icon-btn sw-home-btn"
+            data-action="go-home"
+            title="返回蜂群引导首页"
+            aria-label="返回蜂群引导首页"
+          >
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9.5L10 3.5L17 9.5"></path>
+              <path d="M5.5 8.5V16.5H14.5V8.5"></path>
+            </svg>
+          </button>
+          <div class="sw-swarm-picker">
+            <select
+              class="select sw-swarm-select"
+              data-swarm-switcher="true"
+              ${ui.switchingSwarm ? 'disabled' : ''}
+              aria-label="切换当前蜂群"
+              title="切换历史蜂群"
+            >
+              ${swarms.length > 0
+                ? swarms.map((s) => {
+                    const stat = s.runningWorkers > 0
+                      ? `运行中 ${s.runningWorkers}/${s.totalWorkers}`
+                      : s.totalWorkers > 0
+                        ? `${s.totalWorkers} 位工人`
+                        : '待命';
+                    return `<option value="${escapeHtml(s.id)}" ${s.id === activeId ? 'selected' : ''}>${escapeHtml(s.title)} · ${stat}</option>`;
+                  }).join('')
+                : `<option value="${escapeHtml(activeId)}" selected>${escapeHtml(fallbackTitle)}</option>`}
+            </select>
+            ${renderSelectChevron()}
+          </div>
+          <div class="sw-swarm-ops">
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost"
+              data-action="create-swarm"
+              ${ui.switchingSwarm ? 'disabled' : ''}
+              title="创建一个全新的空白独立蜂群"
+            >+ 新建</button>
+            ${canDelete ? (
+              ui.confirmDeleteSwarm
+                ? `<button type="button" class="btn btn-xs btn-danger" data-action="confirm-delete-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>确认删除</button>
+                   <button type="button" class="btn btn-xs btn-ghost" data-action="cancel-delete-swarm">取消</button>`
+                : `<button type="button" class="btn btn-xs btn-ghost sw-delete-btn" data-action="ask-delete-swarm" title="删除当前蜂群">删除</button>`
+            ) : ''}
+          </div>
         </div>
         <div class="sw-topbar-right">
           <button
@@ -1484,7 +1565,7 @@ function renderHeaderAndTabs() {
             data-action="toggle-live-poll"
             title="${ui.autoPoll ? '实时自动刷新已开启（运行中每 2.5 秒同步一次），点击暂停' : '实时自动刷新已暂停，点击开启'}"
           >
-            <span class="live-dot"></span>${ui.autoPoll ? '实时刷新' : '已暂停'}
+            <span class="live-dot"></span>${ui.autoPoll ? '实时' : '暂停'}
           </button>
           <button
             type="button"
@@ -1495,13 +1576,11 @@ function renderHeaderAndTabs() {
           >${renderRefreshIcon()}</button>
           ${canMessage ? `
             <button type="button" class="btn btn-sm" data-action="toggle-launch" title="在当前对话中发起 /hybrid-swarm 混合蜂群任务">
-              发起混合蜂群任务
+              发起任务
             </button>
           ` : ''}
         </div>
       </div>
-
-      ${renderSwarmSwitcherBar()}
 
       ${canMessage && ui.launchOpen ? renderLaunchDrawer() : ''}
 
@@ -1523,59 +1602,6 @@ function renderHeaderAndTabs() {
         </button>
       </nav>
     </header>
-  `;
-}
-
-function renderSwarmSwitcherBar() {
-  const swarms = Array.isArray(ui.serverState.swarms) ? ui.serverState.swarms : [];
-  const activeId = ui.selectedSwarmId || ui.serverState.activeSwarmId || 'default';
-  const current = swarms.find((s) => s.id === activeId) || swarms[0];
-  const canDelete = swarms.length > 1 && current && (current.runningWorkers || 0) === 0;
-
-  return `
-    <div class="sw-switcher-bar">
-      <div class="sw-switcher-select-wrap">
-        <span class="sw-switcher-label">当前蜂群</span>
-        <select
-          class="select sw-switcher-select"
-          data-swarm-switcher="true"
-          ${ui.switchingSwarm ? 'disabled' : ''}
-          aria-label="切换当前蜂群"
-        >
-          ${swarms.length > 0
-            ? swarms.map((s) => {
-                const stat = s.runningWorkers > 0
-                  ? `运行中 ${s.runningWorkers}/${s.totalWorkers}`
-                  : s.totalWorkers > 0
-                    ? `${s.totalWorkers} 位工人`
-                    : '空白待命';
-                return `<option value="${escapeHtml(s.id)}" ${s.id === activeId ? 'selected' : ''}>${escapeHtml(s.title)} · ${stat}</option>`;
-              }).join('')
-            : `<option value="${escapeHtml(activeId)}" selected>当前蜂群</option>`}
-        </select>
-      </div>
-      <div class="sw-switcher-actions">
-        <button
-          type="button"
-          class="btn btn-xs btn-ghost"
-          data-action="go-home"
-          title="返回新建蜂群引导首页"
-        >引导首页</button>
-        <button
-          type="button"
-          class="btn btn-xs"
-          data-action="create-swarm"
-          ${ui.switchingSwarm ? 'disabled' : ''}
-          title="创建一个全新的空白独立蜂群"
-        >+ 新建蜂群</button>
-        ${canDelete ? (
-          ui.confirmDeleteSwarm
-            ? `<button type="button" class="btn btn-xs btn-danger" data-action="confirm-delete-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>确认删除</button>
-               <button type="button" class="btn btn-xs btn-ghost" data-action="cancel-delete-swarm">取消</button>`
-            : `<button type="button" class="btn btn-xs btn-ghost" data-action="ask-delete-swarm" title="删除当前蜂群">删除当前</button>`
-        ) : ''}
-      </div>
-    </div>
   `;
 }
 
@@ -1954,6 +1980,7 @@ function renderMembersListHtml() {
               <span class="member-row-name">@${escapeHtml(formatActorDisplayName(m.name || m.id))}</span>
               ${renderDiffBadge(m.difficulty, m.tier)}
               <span class="pill ${st.cls}" style="padding:0 6px;font-size:10.5px;">${escapeHtml(st.label)}</span>
+              ${Number(m.runCount || 0) > 1 ? `<span class="pill pill-subtle" style="padding:0 6px;font-size:10.5px;">${escapeHtml(m.runCount)} 轮</span>` : ''}
             </div>
             ${m.taskSummary ? `<span class="member-row-task">${escapeHtml(m.taskSummary)}</span>` : ''}
             ${m.latestMessage ? `<span class="member-row-latest">${escapeHtml(m.latestMessage)}</span>` : ''}
@@ -2026,268 +2053,6 @@ function renderMembersTab() {
 }
 
 // ---------- Level-2 Drilldown Detail Views ----------
-
-function renderTraceItem(item, idx) {
-  const meta = TRACE_TYPE_META[item.type] || { label: item.type || '步骤', cls: '' };
-  const stepLabel = item.step !== undefined && item.step !== null ? `#${item.step}` : `#${idx + 1}`;
-  const timeText = formatTimeShort(item.ts);
-  const hasDetail = item.detail !== undefined && item.detail !== null && String(item.detail).trim() !== '';
-  const typeClass = item.type ? ` trace-type-${escapeHtml(item.type)}` : '';
-
-  return `
-    <div class="trace-item${typeClass}">
-      <div class="trace-head">
-        <span class="trace-step">${escapeHtml(stepLabel)}</span>
-        <span class="pill ${meta.cls}">${escapeHtml(meta.label)}</span>
-        ${item.tool ? `<span class="pill pill-subtle pill-mono">${escapeHtml(item.tool)}</span>` : ''}
-        ${timeText ? `<span class="trace-step">${escapeHtml(timeText)}</span>` : ''}
-      </div>
-      ${item.summary ? `<div class="trace-summary">${escapeHtml(item.summary)}</div>` : ''}
-      ${hasDetail ? `
-        <details>
-          <summary class="trace-details-toggle">展开详情</summary>
-          <pre class="trace-detail">${escapeHtml(typeof item.detail === 'string' ? item.detail : JSON.stringify(item.detail, null, 2))}</pre>
-        </details>
-      ` : ''}
-    </div>
-  `;
-}
-
-function renderReworkBox(w, canMessage, canContext) {
-  const draft = ui.reworkPromptMap[w.id] || '';
-  return `
-    <div class="rework-box">
-      <div class="rework-header">
-        <span>延续 sessionId (${escapeHtml(w.sessionId || '新建')}) 发起返工</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-action="close-rework">取消</button>
-      </div>
-      <textarea
-        id="rework-input-${escapeHtml(w.id)}"
-        class="textarea"
-        rows="2"
-        data-bind="rework-prompt"
-        data-worker-id="${escapeHtml(w.id)}"
-        placeholder="输入返工修改意见或补充指令（将附带此工人的 sessionId 发给对话总控）…"
-      >${escapeHtml(draft)}</textarea>
-      <div class="launch-drawer-actions">
-        ${canContext ? `
-          <button type="button" class="btn btn-sm" data-action="send-rework-context" data-worker-id="${escapeHtml(w.id)}" ${ui.reworkBusy ? 'disabled' : ''}>附加到下条消息</button>
-        ` : ''}
-        ${canMessage ? `
-          <button type="button" class="btn btn-primary btn-sm" data-action="send-rework-message" data-worker-id="${escapeHtml(w.id)}" ${ui.reworkBusy ? 'disabled' : ''}>${ui.reworkBusy ? '发送中…' : '发送到对话'}</button>
-        ` : ''}
-      </div>
-    </div>
-  `;
-}
-
-function renderMemberDetailView(memberId) {
-  const member = findMemberByIdOrName(memberId) || {
-    id: memberId,
-    name: memberId,
-    tier: memberId === 'coordinator' ? 'top' : 'bottom',
-    difficulty: memberId === 'coordinator' ? 'L3' : 'L1',
-    status: 'idle',
-  };
-  const w = findWorkerForMember(member);
-  const st = STATUS_META[w?.status || member.status] || STATUS_META.idle;
-  const tierLabel = member.tier === 'top' ? '顶层总控' : member.tier === 'mid' ? '中层攻坚' : '底层执行';
-
-  const isRunning = (w?.status || member.status) === 'running';
-  const isStopping = w && ui.stoppingWorkerIds.has(w.id);
-  const canMessage = Boolean(ui.hostCapabilities?.message);
-  const canContext = Boolean(ui.hostCapabilities?.updateModelContext);
-  const canRework = Boolean(w) && !isRunning && (canMessage || canContext);
-  const isReworkOpen = w && ui.reworkWorkerId === w.id;
-
-  const usage = w?.usage || member.usage || {};
-  const totalTokens = usage.totalTokens ?? ((usage.promptTokens || 0) + (usage.completionTokens || 0));
-  const modifiedFiles = Array.isArray(w?.modifiedFiles)
-    ? w.modifiedFiles
-    : (Array.isArray(member.modifiedFiles) ? member.modifiedFiles : []);
-  const trace = Array.isArray(w?.trace) ? w.trace : [];
-  const elapsedMs = w ? computeElapsedMs(w) : (member.elapsedMs || 0);
-  const steps = w?.steps ?? member.steps;
-  const maxSteps = w?.maxSteps ?? member.maxSteps;
-  const contextWindow = w?.contextWindow ?? member.contextWindow;
-  const lastPromptTokens = w?.lastPromptTokens ?? member.lastPromptTokens;
-  const contextUsagePct = w?.contextUsagePct ?? member.contextUsagePct;
-  const compactions = Math.round(w?.compactions ?? member.compactions ?? 0);
-
-  const hasContextMetric = typeof contextWindow === 'number' && contextWindow > 0
-    && typeof lastPromptTokens === 'number' && lastPromptTokens > 0;
-  const ctxPct = hasContextMetric
-    ? (typeof contextUsagePct === 'number' && Number.isFinite(contextUsagePct)
-      ? contextUsagePct
-      : Math.min(100, Math.round((lastPromptTokens / contextWindow) * 1000) / 10))
-    : 0;
-  const isContextHigh = ctxPct >= 70;
-
-  const relatedEvents = (ui.serverState.swarmView?.events || []).filter(
-    (ev) => ev.from === member.name || ev.to === member.name || ev.from === member.id || ev.to === member.id || (w && ev.workerId === w.id)
-  );
-
-  return `
-    <section class="section">
-      <div class="detail-backbar">
-        <div class="detail-breadcrumb">
-          <button type="button" class="btn btn-ghost btn-xs" data-action="close-detail">← 返回</button>
-          <span>成员详情</span>
-          <span>/</span>
-          <strong class="mono">@${escapeHtml(formatActorDisplayName(member.name || member.id))}</strong>
-        </div>
-      </div>
-
-      <div class="detail-hero">
-        <div class="detail-hero-left">
-          ${renderBeeAvatar(member, { size: 42, showStatusDot: true })}
-          <div class="detail-hero-copy">
-            <div class="detail-name-row">
-              <h2 class="detail-name">@${escapeHtml(formatActorDisplayName(member.name || member.id))}</h2>
-              ${renderDiffBadge(member.difficulty, member.tier)}
-              <span class="pill pill-subtle">${tierLabel}</span>
-              <span class="pill ${st.cls}">
-                ${st.pulse ? '<span class="pulse-dot"></span>' : ''}${escapeHtml(st.label)}
-              </span>
-              ${(w?.mode || member.mode) ? `
-                <span class="pill ${(w?.mode || member.mode) === 'workspace-write' ? 'pill-warning' : 'pill-subtle'}">
-                  ${(w?.mode || member.mode) === 'workspace-write' ? '可写改码' : '只读探路'}
-                </span>
-              ` : ''}
-            </div>
-            <div class="field-hint mono">
-              ${escapeHtml(w?.providerId ? `${w.providerId}/` : '')}${escapeHtml(w?.model || member.model || '-')}
-              ${(w?.reasoningEffort || member.reasoningEffort) ? ` · 思考深度：${escapeHtml(reasoningLabel(w?.reasoningEffort || member.reasoningEffort))}` : ''}
-            </div>
-            ${(() => {
-              const rawTask = String(w?.task || member.taskSummary || '').trim();
-              if (!rawTask) return '';
-              const isLong = rawTask.length > 72 || rawTask.includes('\n');
-              const isExpanded = ui.expandedDetailTaskIds.has(member.id);
-              return `
-                <div class="detail-task-wrap">
-                  <p class="detail-task-text ${isLong && !isExpanded ? 'is-clamped' : ''}">${escapeHtml(rawTask)}</p>
-                  ${isLong ? `
-                    <button type="button" class="detail-task-toggle" data-action="toggle-detail-task" data-member-id="${escapeHtml(member.id)}">
-                      ${isExpanded ? '收起' : '展开完整指令'}
-                    </button>
-                  ` : ''}
-                </div>
-              `;
-            })()}
-          </div>
-        </div>
-
-        <div class="detail-actions">
-          ${w && isRunning ? `
-            <button type="button" class="btn btn-danger btn-sm" data-action="stop-worker" data-worker-id="${escapeHtml(w.id)}" ${isStopping ? 'disabled' : ''}>
-              ${isStopping ? '中止中…' : '中止任务'}
-            </button>
-          ` : ''}
-          ${canRework ? `
-            <button type="button" class="btn btn-primary btn-sm" data-action="toggle-rework" data-worker-id="${escapeHtml(w.id)}">
-              在对话中续聊返工
-            </button>
-          ` : ''}
-        </div>
-      </div>
-
-      ${isReworkOpen && canRework ? renderReworkBox(w, canMessage, canContext) : ''}
-
-      ${(w?.error || member.error) ? `
-        <div class="drawer-block">
-          <div class="drawer-label">错误信息</div>
-          <div class="error-callout">${escapeHtml(w?.error || member.error)}</div>
-        </div>
-      ` : ''}
-
-      ${modifiedFiles.length > 0 ? `
-        <div class="drawer-block">
-          <div class="drawer-label">已修改文件 (${modifiedFiles.length})</div>
-          <div class="files-chips">
-            ${modifiedFiles.map((fp) => `<span class="file-chip">${escapeHtml(fp)}</span>`).join('')}
-          </div>
-        </div>
-      ` : ''}
-
-      <!-- 运行指标（完整保留 v0.2.0 上下文与压缩统计） -->
-      ${(w || totalTokens > 0 || elapsedMs > 0 || hasContextMetric) ? `
-        <div class="sw-card">
-          <div class="worker-meta-grid">
-            ${w?.workdir ? `<span class="meta-item meta-item-mono" title="${escapeHtml(w.workdir)}">工作目录: <span class="workdir-text">${escapeHtml(w.workdir)}</span></span>` : ''}
-            <span class="meta-item">执行耗时: <strong data-live-elapsed="${w && isRunning ? escapeHtml(w.id) : ''}">${escapeHtml(formatDuration(elapsedMs))}</strong></span>
-            ${steps !== undefined ? `<span class="meta-item">执行步数: <strong>${escapeHtml(maxSteps ? `${steps}/${maxSteps} 步` : `${steps} 步`)}</strong></span>` : ''}
-            <span class="meta-item" title="输入 Token：${formatNumber(usage.promptTokens)} / 输出 Token：${formatNumber(usage.completionTokens)}">Token 消耗: <strong>${formatNumber(totalTokens)}</strong></span>
-            ${hasContextMetric ? `
-              <span class="meta-item meta-context ${isContextHigh ? 'meta-context-warn' : ''}" title="最近一次请求上下文占用：${formatNumber(lastPromptTokens)} / ${formatNumber(contextWindow)} Token">
-                上下文占用 <strong class="mono">${escapeHtml(formatCompactTokens(lastPromptTokens))} / ${escapeHtml(formatCompactTokens(contextWindow))} (${escapeHtml(ctxPct.toFixed(1))}%)</strong>
-              </span>
-            ` : ''}
-            ${compactions > 0 ? `<span class="pill pill-info pill-num" title="已自动触发 ${compactions} 次上下文压缩">自动压缩 ×${compactions}</span>` : ''}
-            <span class="meta-item">修改文件: <strong>${modifiedFiles.length} 个</strong></span>
-            ${(w?.sessionId || member.sessionId) ? `
-              <button type="button" class="pill pill-mono" style="cursor:pointer;" title="点击复制会话 ID" data-action="copy-text" data-copy="${escapeHtml(w?.sessionId || member.sessionId)}" data-copy-label="会话 ID">
-                会话 ID: ${escapeHtml((w?.sessionId || member.sessionId).slice(0, 14))}…
-              </button>
-            ` : ''}
-          </div>
-        </div>
-      ` : ''}
-
-      ${(w?.finalOutput || member.finalOutput) ? `
-        <div class="drawer-block">
-          <div class="drawer-label">
-            <span>最终输出</span>
-            <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-copy="${escapeHtml(w?.finalOutput || member.finalOutput)}" data-copy-label="最终输出">复制输出</button>
-          </div>
-          <div class="output-box">${renderMarkdownSafe(w?.finalOutput || member.finalOutput)}</div>
-        </div>
-      ` : ''}
-
-      ${w ? `
-        <div class="drawer-block">
-          <div class="drawer-label">工具调用轨迹 (${trace.length})</div>
-          ${trace.length === 0 ? '<div class="field-hint">暂无步骤轨迹记录</div>' : `
-            <div class="trace-list">
-              ${trace.map((item, idx) => renderTraceItem(item, idx)).join('')}
-            </div>
-          `}
-        </div>
-      ` : ''}
-
-      <div class="drawer-block">
-        <div class="drawer-label">相关协作动态 (${relatedEvents.length})</div>
-        ${relatedEvents.length === 0 ? '<div class="field-hint">暂无相关动态记录</div>' : `
-          <div class="sw-card" style="padding:4px 12px;">
-            <div class="feed-list">
-              ${relatedEvents.map((ev) => {
-                const sender = findMemberByIdOrName(ev.from) || { id: ev.from, name: ev.from, tier: ev.from === 'coordinator' ? 'top' : 'bottom' };
-                const kindMeta = EVENT_KIND_META[ev.kind] || { label: ev.kind || '动态', cls: '' };
-                return `
-                  <article class="feed-item">
-                    ${renderBeeAvatar(sender, { size: 24 })}
-                    <div class="feed-body">
-                      <div class="feed-meta">
-                        <div class="feed-route">
-                          <strong>@${escapeHtml(formatActorDisplayName(ev.from))}</strong>
-                          <span class="feed-arrow">→</span>
-                          <span class="field-hint">@${escapeHtml(formatActorDisplayName(ev.to))}</span>
-                          <span class="feed-kind ${kindMeta.cls}">${escapeHtml(kindMeta.label)}</span>
-                        </div>
-                        <span class="feed-seq">#${escapeHtml(ev.seq)} · ${escapeHtml(formatTimeShort(ev.ts))}</span>
-                      </div>
-                      <div class="feed-text">${renderInlineMarkdown(ev.text || '')}</div>
-                    </div>
-                  </article>
-                `;
-              }).join('')}
-            </div>
-          </div>
-        `}
-      </div>
-    </section>
-  `;
-}
 
 function renderThreadDetailView(threadId) {
   const swarm = ui.serverState.swarmView;
@@ -2502,7 +2267,25 @@ function renderMainContent() {
   if (ui.detail) {
     return ui.detail.type === 'thread'
       ? renderThreadDetailView(ui.detail.id)
-      : renderMemberDetailView(ui.detail.id);
+      : renderMemberDetailView(ui.detail.id, {
+          ui,
+          STATUS_META,
+          TRACE_TYPE_META,
+          EVENT_KIND_META,
+          escapeHtml,
+          formatActorDisplayName,
+          reasoningLabel,
+          formatDuration,
+          computeElapsedMs,
+          formatTimeShort,
+          formatNumber,
+          formatCompactTokens,
+          renderBeeAvatar,
+          renderMarkdownSafe,
+          renderInlineMarkdown,
+          findMemberByIdOrName,
+          findWorkerForMember,
+        });
   }
   switch (ui.activeTab) {
     case 'feed':
@@ -3011,25 +2794,36 @@ function handleActionElement(target) {
       break;
     }
     case 'toggle-rework': {
-      const wid = target.getAttribute('data-worker-id');
-      ui.reworkWorkerId = ui.reworkWorkerId === wid ? null : wid;
-      render();
+      const tid = target.getAttribute('data-target-id') || target.getAttribute('data-worker-id') || target.getAttribute('data-member-id') || '';
+      if (tid) {
+        ui.reworkTargetId = ui.reworkTargetId === tid ? null : tid;
+        ui.reworkWorkerId = ui.reworkTargetId;
+        render();
+      }
       break;
     }
     case 'close-rework':
+      ui.reworkTargetId = null;
       ui.reworkWorkerId = null;
       render();
       break;
     case 'send-rework-message': {
-      const wid = target.getAttribute('data-worker-id');
-      const worker = ui.serverState.workers.find((w) => w.id === wid);
-      if (worker) sendRework(worker, 'message');
+      const tid = target.getAttribute('data-target-id') || target.getAttribute('data-worker-id') || target.getAttribute('data-member-id') || '';
+      if (tid) sendRework(tid, 'message');
       break;
     }
     case 'send-rework-context': {
-      const wid = target.getAttribute('data-worker-id');
-      const worker = ui.serverState.workers.find((w) => w.id === wid);
-      if (worker) sendRework(worker, 'context');
+      const tid = target.getAttribute('data-target-id') || target.getAttribute('data-worker-id') || target.getAttribute('data-member-id') || '';
+      if (tid) sendRework(tid, 'context');
+      break;
+    }
+    case 'select-member-run': {
+      const mid = target.getAttribute('data-member-id');
+      const rid = target.getAttribute('data-run-id');
+      if (mid && rid) {
+        ui.selectedRunByMember[mid] = rid;
+        render();
+      }
       break;
     }
     case 'copy-text':
@@ -3479,8 +3273,8 @@ function bindEvents() {
     if (bind === 'launch-task') {
       ui.launchTask = el.value;
     } else if (bind === 'rework-prompt') {
-      const wid = el.getAttribute('data-worker-id');
-      if (wid) ui.reworkPromptMap[wid] = el.value;
+      const tid = el.getAttribute('data-target-id') || el.getAttribute('data-worker-id') || el.getAttribute('data-member-id');
+      if (tid) ui.reworkPromptMap[tid] = el.value;
     } else if (bind === 'pform-model-search') {
       ui.modelSearchQuery = el.value;
       updateModelPickerListInDom();

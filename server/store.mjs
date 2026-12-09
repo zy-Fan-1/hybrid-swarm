@@ -76,8 +76,8 @@ export function createDefaultConfig() {
       label: "Gemini 4 Hydrogen (High)",
     },
     bottomTier: {
-      providerId: "custom-relay",
-      model: "deepseek-chat",
+      providerId: "d1",
+      model: "deepseek-v4.1-flash-1017",
       reasoningEffort: "high",
       defaultMode: "read-only",
       maxConcurrency: 4,
@@ -91,15 +91,15 @@ export function createDefaultConfig() {
     },
     providers: [
       {
-        id: "custom-relay",
-        displayName: "OpenAI-Compatible Relay",
-        baseURL: "https://api.example.com/v1",
-        apiKeyEnv: "RELAY_API_KEY",
-        defaultModel: "deepseek-chat",
-        models: ["deepseek-chat", "deepseek-reasoner"],
+        id: "d1",
+        displayName: "DeepSeek D1 (本地路由)",
+        baseURL: "http://127.0.0.1:18787/v1",
+        apiKeyEnv: "D1_API_KEY",
+        defaultModel: "deepseek-v4.1-flash-1017",
+        models: ["deepseek-v4.1-flash-1017"],
         supportsReasoning: true,
         contextWindow: 800000,
-        maxTokens: 16384,
+        maxTokens: 64000,
         supportsVision: true,
         maxRequestImages: 16,
       },
@@ -170,7 +170,7 @@ function normalizeProvider(raw, existing = null) {
         ? existing.supportsReasoning !== false
         : true;
 
-  const defaultMaxTokens = 16384;
+  const defaultMaxTokens = id === "d1" ? 64000 : 16384;
   const contextWindow = clampInt(
     raw?.contextWindow !== undefined && raw?.contextWindow !== null && raw?.contextWindow !== ""
       ? raw.contextWindow
@@ -672,7 +672,7 @@ export class HybridSwarmStore {
   getSanitizedProviders() {
     return this.config.providers.map((p) => {
       const { hasApiKey, keySource } = this.getKeyStatus(p);
-      const defaultMaxTokens = 16384;
+      const defaultMaxTokens = p.id === "d1" ? 64000 : 16384;
       return {
         id: p.id,
         displayName: p.displayName,
@@ -888,6 +888,7 @@ export class HybridSwarmStore {
     const out = {
       id: w.id,
       swarmId: w.swarmId || "default",
+      ...(w.threadId ? { threadId: w.threadId } : {}),
       name: w.name,
       task: truncateText(w.task || "", 2000),
       status: w.status,
@@ -912,6 +913,8 @@ export class HybridSwarmStore {
         totalTokens: w.usage?.totalTokens || 0,
       },
       modifiedFiles: Array.isArray(w.modifiedFiles) ? [...w.modifiedFiles] : [],
+      fileStats: Array.isArray(w.fileStats) ? w.fileStats : [],
+      contextStats: w.contextStats && typeof w.contextStats === "object" ? w.contextStats : null,
       finalOutput: truncateText(w.finalOutput || "", maxOutputChars),
       error: w.error ? truncateText(String(w.error), 1500) : null,
     };
@@ -1165,6 +1168,45 @@ export class HybridSwarmStore {
           ...(rawMember.workerId || prev.workerId
             ? { workerId: String(rawMember.workerId ?? prev.workerId).trim() }
             : {}),
+          ...(Array.isArray(rawMember.modifiedFiles) || Array.isArray(prev.modifiedFiles)
+            ? {
+                modifiedFiles: Array.isArray(rawMember.modifiedFiles)
+                  ? [...rawMember.modifiedFiles]
+                  : [...prev.modifiedFiles],
+              }
+            : {}),
+          ...(Array.isArray(rawMember.fileStats) || Array.isArray(prev.fileStats)
+            ? {
+                fileStats: Array.isArray(rawMember.fileStats)
+                  ? [...rawMember.fileStats]
+                  : [...prev.fileStats],
+              }
+            : {}),
+          ...(Array.isArray(rawMember.trace) || Array.isArray(prev.trace)
+            ? { trace: Array.isArray(rawMember.trace) ? [...rawMember.trace] : [...prev.trace] }
+            : {}),
+          ...(rawMember.usage || prev.usage
+            ? { usage: { ...(rawMember.usage ?? prev.usage) } }
+            : {}),
+          ...(typeof rawMember.contextWindow === "number" || typeof prev.contextWindow === "number"
+            ? {
+                contextWindow:
+                  typeof rawMember.contextWindow === "number"
+                    ? rawMember.contextWindow
+                    : prev.contextWindow,
+              }
+            : {}),
+          ...(typeof rawMember.lastPromptTokens === "number" || typeof prev.lastPromptTokens === "number"
+            ? {
+                lastPromptTokens:
+                  typeof rawMember.lastPromptTokens === "number"
+                    ? rawMember.lastPromptTokens
+                    : prev.lastPromptTokens,
+              }
+            : {}),
+          ...(rawMember.contextStats || prev.contextStats
+            ? { contextStats: { ...(rawMember.contextStats ?? prev.contextStats) } }
+            : {}),
           updatedAt: nowIso,
         };
         byKey.set(mid, member);
@@ -1320,26 +1362,100 @@ export class HybridSwarmStore {
       }
     }
 
-    // 2) 将底层 workers 映射为 bottom 成员（同 name + 同 sessionId 取最新一次运行，避免返工产生重复节点）
+    // 2) 将底层 workers 按角色名聚合为统一的 Member -> Runs[] 模型（返工/重试不再产生重复节点）
     const bottomMembers = [];
-    const seenWorkerKey = new Set();
     const matchedPersistedIds = new Set();
+    const workersByRole = new Map();
 
-    for (const rawW of scopedWorkers.slice(0, 40)) {
-      const w = this.formatWorker(rawW, { includeTrace: false, maxOutputChars: 1200 });
-      const dedupeKey = w.sessionId ? `${w.name}::${w.sessionId}` : w.id;
-      if (seenWorkerKey.has(dedupeKey)) continue;
-      seenWorkerKey.add(dedupeKey);
+    for (const rawW of scopedWorkers.slice(0, 80)) {
+      const roleKey = String(rawW.name || rawW.id || "").trim() || rawW.id;
+      if (!workersByRole.has(roleKey)) {
+        workersByRole.set(roleKey, []);
+      }
+      workersByRole.get(roleKey).push(rawW);
+    }
 
+    for (const [, rawBucket] of workersByRole) {
+      if (bottomMembers.length >= 40) break;
+      const latestRaw = rawBucket[0];
+      const w = this.formatWorker(latestRaw, { includeTrace: false, maxOutputChars: 1200 });
+
+      // 按时间正序构建各轮次记录（第 1 轮 ... 第 N 轮），最多保留最近 12 轮以控制 payload
+      const chronologicalRaw = [...rawBucket].reverse().slice(-12);
+      const runs = chronologicalRaw.map((rw, idx) => {
+        const fw = rw === latestRaw ? w : this.formatWorker(rw, { includeTrace: false, maxOutputChars: 800 });
+        return {
+          id: fw.id,
+          runIndex: idx + 1,
+          status: fw.status,
+          mode: fw.mode,
+          model: fw.model,
+          reasoningEffort: fw.reasoningEffort,
+          sessionId: fw.sessionId,
+          startedAt: fw.startedAt,
+          finishedAt: fw.finishedAt,
+          elapsedMs: fw.elapsedMs,
+          steps: fw.steps,
+          maxSteps: fw.maxSteps,
+          usage: fw.usage,
+          contextWindow: fw.contextWindow,
+          lastPromptTokens: fw.lastPromptTokens,
+          contextUsagePct: fw.contextUsagePct,
+          compactions: fw.compactions,
+          modifiedFiles: fw.modifiedFiles,
+          fileStats: fw.fileStats,
+          contextStats: fw.contextStats,
+          finalOutput: fw.finalOutput,
+          error: fw.error,
+        };
+      });
+
+      // 合并跨轮次的文件变动统计与总耗用指标
+      const fileStatMap = new Map();
+      const modifiedSet = new Set();
+      let totalElapsedMs = 0;
+      let totalPromptTokens = 0;
+      let totalCompletionTokens = 0;
+      let totalTokensAll = 0;
+      for (const r of runs) {
+        totalElapsedMs += Number(r.elapsedMs || 0);
+        totalPromptTokens += Number(r.usage?.promptTokens || 0);
+        totalCompletionTokens += Number(r.usage?.completionTokens || 0);
+        totalTokensAll += Number(r.usage?.totalTokens || 0);
+        for (const mf of r.modifiedFiles || []) {
+          if (mf) modifiedSet.add(mf);
+        }
+        for (const fsItem of r.fileStats || []) {
+          if (!fsItem?.path) continue;
+          const prevFs = fileStatMap.get(fsItem.path) || { path: fsItem.path, added: 0, removed: 0 };
+          prevFs.added += Number(fsItem.added || 0);
+          prevFs.removed += Number(fsItem.removed || 0);
+          fileStatMap.set(fsItem.path, prevFs);
+        }
+      }
+      const mergedModifiedFiles = Array.from(modifiedSet);
+      const mergedFileStats = Array.from(fileStatMap.values());
+
+      const bucketWorkerIds = new Set(rawBucket.map((rw) => rw.id));
       const persistedMatch = persistedOthers.find(
-        (pm) => pm.workerId === w.id || (pm.tier === "bottom" && pm.name === w.name)
+        (pm) =>
+          (pm.workerId && bucketWorkerIds.has(pm.workerId)) ||
+          (pm.tier === "bottom" && pm.name === w.name)
       );
       if (persistedMatch) {
         matchedPersistedIds.add(persistedMatch.id);
       }
 
+      const resolvedThreadId =
+        w.threadId ||
+        rawBucket.find((rw) => typeof rw.threadId === "string" && rw.threadId.trim())?.threadId?.trim() ||
+        persistedMatch?.threadId ||
+        null;
+
       const lastTrace =
-        Array.isArray(rawW.trace) && rawW.trace.length > 0 ? rawW.trace[rawW.trace.length - 1] : null;
+        Array.isArray(latestRaw.trace) && latestRaw.trace.length > 0
+          ? latestRaw.trace[latestRaw.trace.length - 1]
+          : null;
       const outputFirstLine = String(w.finalOutput || "")
         .split(/\r?\n/)
         .find((l) => l.trim().length > 0)
@@ -1368,7 +1484,7 @@ export class HybridSwarmStore {
         roleLabel: persistedMatch?.roleLabel || (w.mode === "workspace-write" ? "底层改码工人" : "底层只读探路"),
         taskSummary: persistedMatch?.taskSummary || truncateText(taskFirstLine, 120),
         status: w.status,
-        ...(persistedMatch?.threadId ? { threadId: persistedMatch.threadId } : {}),
+        ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
         latestMessage: truncateText(liveMessage, 180),
         ...(actorEv ? { latestSeq: actorEv.seq } : {}),
         workerId: w.id,
@@ -1377,12 +1493,22 @@ export class HybridSwarmStore {
         steps: w.steps,
         maxSteps: w.maxSteps,
         elapsedMs: w.elapsedMs,
+        totalElapsedMs,
         usage: w.usage,
+        totalUsage: {
+          promptTokens: totalPromptTokens,
+          completionTokens: totalCompletionTokens,
+          totalTokens: totalTokensAll,
+        },
+        runCount: runs.length,
+        runs,
         contextWindow: w.contextWindow,
         lastPromptTokens: w.lastPromptTokens,
         contextUsagePct: w.contextUsagePct,
         compactions: w.compactions,
-        modifiedFiles: w.modifiedFiles,
+        modifiedFiles: runs.length > 1 ? mergedModifiedFiles : w.modifiedFiles,
+        fileStats: runs.length > 1 ? mergedFileStats : w.fileStats,
+        contextStats: w.contextStats,
         finalOutput: w.finalOutput,
         error: w.error,
         updatedAt: w.finishedAt || w.startedAt || nowIso,
@@ -1404,17 +1530,17 @@ export class HybridSwarmStore {
 
     const nonCoordMembers = [...midAndCustomMembers, ...bottomMembers];
 
-    // 4) 组装线程分组：优先使用持久化 threads；否则自动按成员派生（>5 项自动将多余归入 "其他"）
+    // 4) 组装线程分组：优先使用持久化 threads；自动过滤空壳线程，且 ≤ 6 位成员时不强造 "其他" 桶
     let threads = [];
     if (topo.threads.length > 0) {
-      threads = topo.threads.map((t) => ({
+      const candidateThreads = topo.threads.map((t) => ({
         id: t.id,
         title: t.title,
         goal: t.goal || "",
         ...(t.difficulty ? { difficulty: t.difficulty } : {}),
         memberIds: [],
       }));
-      const threadMap = new Map(threads.map((t) => [t.id, t]));
+      const threadMap = new Map(candidateThreads.map((t) => [t.id, t]));
       const unassigned = [];
       for (const m of nonCoordMembers) {
         if (m.threadId && threadMap.has(m.threadId)) {
@@ -1423,26 +1549,47 @@ export class HybridSwarmStore {
           unassigned.push(m);
         }
       }
+
+      // 已有实际成员时，剔除 0 成员的空壳线程，避免蜂巢出现孤立的"待命中"占位六边形
+      threads =
+        nonCoordMembers.length > 0
+          ? candidateThreads.filter((t) => t.memberIds.length > 0)
+          : candidateThreads;
+
       if (unassigned.length > 0) {
-        const otherId = threadMap.has("t_other") ? "t_other" : "t_unassigned";
-        let otherThread = threadMap.get(otherId);
-        if (!otherThread) {
-          otherThread = {
-            id: otherId,
-            title: "其他",
-            goal: `未分组任务（${unassigned.length} 项）`,
-            difficulty: "L1",
-            memberIds: [],
-          };
-          threads.push(otherThread);
-        }
-        for (const m of unassigned) {
-          m.threadId = otherThread.id;
-          otherThread.memberIds.push(m.id);
+        if (threads.length + unassigned.length <= 6) {
+          for (const m of unassigned) {
+            const tid = `t_${m.id}`;
+            m.threadId = tid;
+            threads.push({
+              id: tid,
+              title: m.name,
+              goal: m.taskSummary || m.roleLabel,
+              difficulty: m.difficulty,
+              memberIds: [m.id],
+            });
+          }
+        } else {
+          const otherId = threadMap.has("t_other") ? "t_other" : "t_unassigned";
+          let otherThread = threads.find((t) => t.id === otherId);
+          if (!otherThread) {
+            otherThread = {
+              id: otherId,
+              title: "其他",
+              goal: `未分组任务（${unassigned.length} 项）`,
+              difficulty: "L1",
+              memberIds: [],
+            };
+            threads.push(otherThread);
+          }
+          for (const m of unassigned) {
+            m.threadId = otherThread.id;
+            otherThread.memberIds.push(m.id);
+          }
         }
       }
     } else if (nonCoordMembers.length > 0) {
-      if (nonCoordMembers.length <= 5) {
+      if (nonCoordMembers.length <= 6) {
         for (const m of nonCoordMembers) {
           const tid = `t_${m.id}`;
           m.threadId = tid;
@@ -1455,8 +1602,8 @@ export class HybridSwarmStore {
           });
         }
       } else {
-        const head = nonCoordMembers.slice(0, 4);
-        const tail = nonCoordMembers.slice(4);
+        const head = nonCoordMembers.slice(0, 5);
+        const tail = nonCoordMembers.slice(5);
         for (const m of head) {
           const tid = `t_${m.id}`;
           m.threadId = tid;
