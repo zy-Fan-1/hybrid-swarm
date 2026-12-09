@@ -1,8 +1,8 @@
 {
   "name": "hybrid-swarm",
   "displayName": "Hybrid Swarm",
-  "version": "0.5.0",
-  "description": "三层难度分级混合蜂群编排插件：完整集成原生 Swarm 能力与极简中文可视化控制台（蜂巢/关系图与二层详情）、模型自动判断的开工前任务确认卡，并内置支持任意 OpenAI 兼容中转站的底层 Coding Agent。",
+  "version": "0.6.0",
+  "description": "三层逐级委派混合蜂群编排插件（L1 顶层 → L2 中层 → L3 底层）：结合 AGY Subagent（带 MCP 权限直接带队验收）与任意 OpenAI 兼容中转站底层 Coding Agent，内置极简中文可视化控制台与交互式任务确认卡。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 Hybrid Swarm 配置面板，查看或调整三层模型与中转站 API Key",

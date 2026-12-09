@@ -1,5 +1,36 @@
 // Tab 5 配置页（100% 保留 v0.2.0 全部配置能力 + v0.3.0 任务确认卡策略）
 
+const SUBAGENT_TIER_OPTIONS = [
+  { value: 'inherit', zh: 'Inherit', sub: '跟随主对话模型' },
+  { value: 'pro', zh: 'Pro', sub: '强推理 · 重型' },
+  { value: 'flash', zh: 'Flash', sub: '推荐 · 轻量快跑' },
+  { value: 'flash_lite', zh: 'Lite', sub: '极速 · 极省' },
+];
+
+function renderSubagentTierControls(currentModel, disabled = false) {
+  const active = SUBAGENT_TIER_OPTIONS.some((o) => o.value === currentModel) ? currentModel : 'flash';
+  return `
+    <div class="field">
+      <span class="field-label">Subagent 能力档位 <span class="field-hint">具备 MCP 权限，可直接调度并验收 L3</span></span>
+      <div class="segmented" role="group" aria-label="中层 Subagent 能力档位">
+        ${SUBAGENT_TIER_OPTIONS.map((opt) => `
+          <button
+            type="button"
+            class="seg-btn ${active === opt.value ? 'active' : ''}"
+            data-action="set-mid-subagent"
+            data-value="${opt.value}"
+            ${disabled ? 'disabled' : ''}
+          >
+            <span>${opt.zh}</span>
+            <span class="seg-sub">${opt.sub}</span>
+          </button>
+        `).join('')}
+      </div>
+      <span class="field-hint">AGY Subagent 由平台按档位路由（Inherit 100% 沿用当前对话模型）；如需精确指定模型与思考深度，可切换右侧「其他（中转站）」</span>
+    </div>
+  `;
+}
+
 const TASK_CARD_MODE_OPTIONS = [
   { value: 'auto', label: '自动判断（推荐）' },
   { value: 'always', label: '每次必弹' },
@@ -512,16 +543,14 @@ export function renderConfigTabView(ui, helpers) {
       </div>
 
       <div class="tier-stack">
-        <!-- T1 Top Tier -->
+        <!-- L1 -->
         <section class="tier-card">
           <div class="tier-head">
             <div class="tier-identity">
               <div class="tier-title-line">
-                <span class="tier-badge"><span class="dot dot-info"></span>T1 顶层</span>
-                <span class="tier-name">规划与总控</span>
-                <span class="diff-badge diff-l3">L3 核心</span>
+                <span class="diff-badge diff-l1">1层 L1</span>
               </div>
-              <span class="tier-desc">负责全局架构规划、关键源码亲读与最终验收拍板</span>
+              <span class="tier-desc">当前主对话窗口，负责总体决策并直接调度 L2</span>
             </div>
             <div class="tier-head-meta">
               <span class="pill pill-subtle pill-mono">${escapeHtml(cfg.topTier.model)}</span>
@@ -532,23 +561,21 @@ export function renderConfigTabView(ui, helpers) {
           </div>
         </section>
 
-        <!-- T2 Mid Tier -->
+        <!-- L2 -->
         <section class="tier-card ${midDisabled ? 'tier-dimmed' : ''}">
           <div class="tier-head">
             <div class="tier-identity">
               <div class="tier-title-line">
-                <span class="tier-badge"><span class="dot dot-warning"></span>T2 中层</span>
-                <span class="tier-name">攻坚与验收</span>
-                <span class="diff-badge diff-l2">L2 中等</span>
+                <span class="diff-badge diff-l2">2层 L2</span>
               </div>
-              <span class="tier-desc">负责复杂核心模块攻坚与代码 Diff 验收；小任务可自动跳过</span>
+              <span class="tier-desc">由 L1 调度，具备 MCP 权限，有需要时自主调度并验收 L3</span>
             </div>
             <div class="tier-head-meta">
               <span class="pill pill-subtle pill-mono">${midDisabled
                 ? '已关闭'
                 : midBackend === 'relay'
                   ? escapeHtml(currentMidRelayModel || cfg.bottomTier.model || '中转站模型')
-                  : escapeHtml(cfg.midTier.model)}</span>
+                  : escapeHtml(cfg.midTier.model || 'flash')}</span>
             </div>
           </div>
           <div class="tier-body">
@@ -562,7 +589,7 @@ export function renderConfigTabView(ui, helpers) {
                     data-action="set-mid-backend"
                     data-value="agy"
                     ${midDisabled ? 'disabled' : ''}
-                  >AGY 内置</button>
+                  >AGY Subagent</button>
                   <button
                     type="button"
                     class="seg-btn ${midBackend === 'relay' ? 'active' : ''}"
@@ -573,7 +600,7 @@ export function renderConfigTabView(ui, helpers) {
                 </div>
               </div>
 
-              ${midBackend === 'agy' ? renderAgyTierControls('midTier', cfg.midTier.model, midDisabled) : `
+              ${midBackend === 'agy' ? renderSubagentTierControls(cfg.midTier.model, midDisabled) : `
                 <div class="form-grid">
                   <div class="field">
                     <span class="field-label">中转站 Provider</span>
@@ -659,16 +686,14 @@ export function renderConfigTabView(ui, helpers) {
           </div>
         </section>
 
-        <!-- T3 Bottom Tier -->
+        <!-- L3 -->
         <section class="tier-card">
           <div class="tier-head">
             <div class="tier-identity">
               <div class="tier-title-line">
-                <span class="tier-badge"><span class="dot dot-success"></span>T3 底层</span>
-                <span class="tier-name">探路与实操修改</span>
-                <span class="diff-badge diff-l1">L1 常规</span>
+                <span class="diff-badge diff-l3">3层 L3</span>
               </div>
-              <span class="tier-desc">内置 Coding Agent 驱动任意 OpenAI 兼容中转站，并发检索与改代码</span>
+              <span class="tier-desc">内置 OpenAI 兼容中转站 Coding Agent，由 L2 按需调度执行</span>
             </div>
             <div class="tier-head-meta">
               ${selectedProvider ? renderKeyStatusBadge(selectedProvider) : ''}
@@ -835,8 +860,8 @@ export function renderConfigTabView(ui, helpers) {
           )}
           ${renderStrategySwitch(
             'strategies.skipMidTierForSmallTasks',
-            '轻量小任务跳过中层，直接顶层 + 底层两级执行',
-            '中层处于「智能按复杂度」时生效，进一步节省 AGY 主额度',
+            '极简小任务跳过 L2 中层，直接 L1 → L3 → L1 执行',
+            'L2 中层处于「智能按复杂度」时生效，避免小活多一道中转损耗',
             cfg.strategies.skipMidTierForSmallTasks
           )}
         </div>

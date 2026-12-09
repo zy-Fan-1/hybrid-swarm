@@ -56,19 +56,19 @@ function renderDispatchPreview(preview) {
       <div class="tcard-preview-rows">
         ${preview.topTier ? `
           <div class="tcard-preview-row">
-            <span class="diff-badge diff-l3">L3 顶层</span>
+            <span class="diff-badge diff-l1">1层 L1</span>
             <span>${escapeHtml(typeof preview.topTier === 'string' ? preview.topTier : (preview.topTier.task || preview.topTier.model || '总控规划'))}</span>
           </div>
         ` : ''}
         ${preview.midTier ? `
           <div class="tcard-preview-row">
-            <span class="diff-badge diff-l2">L2 中层</span>
+            <span class="diff-badge diff-l2">2层 L2</span>
             <span>${escapeHtml(typeof preview.midTier === 'string' ? preview.midTier : (preview.midTier.task || preview.midTier.model || '攻坚与验收'))}</span>
           </div>
         ` : ''}
         ${workers.map((w) => `
           <div class="tcard-preview-row">
-            <span class="diff-badge diff-l1">${escapeHtml(w.difficulty || 'L1')} 底层</span>
+            <span class="diff-badge diff-l3">3层 ${escapeHtml(w.difficulty || 'L3')}</span>
             <span class="mono">@${escapeHtml(w.name || 'worker')}</span>
             <span class="tcard-preview-task">${escapeHtml(w.task || '')}</span>
             ${w.mode ? `<span class="tcard-preview-meta">${w.mode === 'workspace-write' ? '可写' : '只读'}</span>` : ''}

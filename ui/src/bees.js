@@ -38,12 +38,12 @@ export function getMemberToneClass(member, indexHint = null) {
   return PASTEL_TONES[idx];
 }
 
-// 16×16 像素精灵：L3 顶层金色王冠蜂王 / L2 中层蓝紫工蜂 / L1 底层青绿工蜂
+// 16×16 像素精灵：L1 顶层金色王冠蜂王 / L2 中层蓝紫工蜂 / L3 底层青绿工蜂
 export function renderPixelBeeSvg(tier = 'bottom', size = 16) {
   const t = tier === 'top' || tier === 'mid' ? tier : 'bottom';
 
   if (t === 'top') {
-    // L3 顶层：金色王冠蜂王
+    // L1 顶层：金色王冠蜂王
     return `<svg class="pixel-bee" width="${size}" height="${size}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
       <rect x="4" y="1" width="1" height="2" fill="#facc15"/>
       <rect x="7" y="0" width="2" height="3" fill="#fde047"/>
@@ -84,7 +84,7 @@ export function renderPixelBeeSvg(tier = 'bottom', size = 16) {
     </svg>`;
   }
 
-  // L1 底层：青绿工蜂
+  // L3 底层：青绿工蜂
   return `<svg class="pixel-bee" width="${size}" height="${size}" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
     <rect x="5" y="2" width="1" height="2" fill="#0f766e"/>
     <rect x="10" y="2" width="1" height="2" fill="#0f766e"/>

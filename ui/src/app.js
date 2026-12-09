@@ -51,8 +51,8 @@ const DEFAULT_CONFIG = {
   midTier: {
     enabledMode: 'auto',
     backend: 'agy',
-    model: 'gemini-4-hydrogen-high',
-    label: 'Gemini 4 Hydrogen (High)',
+    model: 'flash',
+    label: 'Flash（推荐 · 轻量快跑）',
     providerId: 'd1',
     relayModel: '',
     reasoningEffort: 'high',
@@ -101,9 +101,9 @@ const STATUS_META = {
 };
 
 const DIFF_META = {
-  L3: { label: 'L3 核心', cls: 'diff-l3' },
-  L2: { label: 'L2 中等', cls: 'diff-l2' },
-  L1: { label: 'L1 常规', cls: 'diff-l1' },
+  L1: { label: '1层 L1', cls: 'diff-l1' },
+  L2: { label: '2层 L2', cls: 'diff-l2' },
+  L3: { label: '3层 L3', cls: 'diff-l3' },
 };
 
 const EVENT_KIND_META = {
@@ -238,7 +238,7 @@ function createFallbackSwarmView(cfg, workers) {
       id: 'coordinator',
       name: 'coordinator',
       tier: 'top',
-      difficulty: 'L3',
+      difficulty: 'L1',
       model: cfg?.topTier?.model || 'gemini-4-neon-high',
       roleLabel: '顶层总控',
       taskSummary: '规划、点读核心代码与最终验收',
@@ -249,7 +249,7 @@ function createFallbackSwarmView(cfg, workers) {
       id: w.id || w.name,
       name: w.name || w.id,
       tier: 'bottom',
-      difficulty: 'L1',
+      difficulty: 'L3',
       model: w.model || '',
       reasoningEffort: w.reasoningEffort || 'high',
       roleLabel: '底层执行',
@@ -289,8 +289,8 @@ function createFallbackSwarmView(cfg, workers) {
           }
         : {
             backend: 'agy',
-            model: cfg.midTier.model || 'gemini-4-hydrogen-high',
-            label: cfg.midTier.label || cfg.midTier.model || 'Gemini 4 Hydrogen (High)',
+            model: cfg.midTier.model || 'flash',
+            label: cfg.midTier.label || cfg.midTier.model || 'Flash（推荐 · 轻量快跑）',
             enabledMode: cfg.midTier.enabledMode,
           })
     : null;
@@ -300,7 +300,7 @@ function createFallbackSwarmView(cfg, workers) {
       title: 'Hybrid Swarm 控制台',
       line: list.length > 0
         ? `三层混合蜂群协作中：已完成 ${doneTasks}/${list.length} 项任务`
-        : '随时在对话中发起 /hybrid-swarm，自动按 L1/L2/L3 难度分级调度',
+        : '随时在对话中发起 /hybrid-swarm，由 1层 L1 调度 2层 L2，L2 按需调度 3层 L3',
     },
     threads: [],
     members,
@@ -908,7 +908,9 @@ async function saveConfig() {
         enabledMode: ui.draftConfig.midTier.enabledMode,
         backend: ui.draftConfig.midTier.backend === 'relay' ? 'relay' : 'agy',
         model: ui.draftConfig.midTier.model,
-        label: findAgyModelLabel(ui.draftConfig.midTier.model),
+        label: ui.draftConfig.midTier.backend === 'relay'
+          ? findAgyModelLabel(ui.draftConfig.midTier.model)
+          : (ui.draftConfig.midTier.label || ui.draftConfig.midTier.model),
         providerId: ui.draftConfig.midTier.providerId || ui.draftConfig.bottomTier.providerId,
         relayModel: (ui.draftConfig.midTier.relayModel || '').trim(),
         reasoningEffort: ui.draftConfig.midTier.reasoningEffort || 'high',
@@ -1507,8 +1509,8 @@ function renderRefreshIcon() {
 }
 
 function renderDiffBadge(difficulty, tier) {
-  const key = difficulty || (tier === 'top' ? 'L3' : tier === 'mid' ? 'L2' : 'L1');
-  const meta = DIFF_META[key] || DIFF_META.L1;
+  const key = difficulty || (tier === 'top' ? 'L1' : tier === 'mid' ? 'L2' : 'L3');
+  const meta = DIFF_META[key] || DIFF_META.L3;
   return `<span class="diff-badge ${meta.cls}">${meta.label}</span>`;
 }
 
@@ -1662,7 +1664,7 @@ function renderOverviewTab() {
     id: 'coordinator',
     name: 'coordinator',
     tier: 'top',
-    difficulty: 'L3',
+    difficulty: 'L1',
     model: ui.serverState.config.topTier.model,
     roleLabel: '顶层总控',
     status: 'idle',
@@ -1690,7 +1692,7 @@ function renderOverviewTab() {
       <section class="sw-card">
         <div class="sw-goal-label">目标</div>
         <h2 class="sw-goal-title">${escapeHtml(swarm.goal?.title || 'Hybrid Swarm 控制台')}</h2>
-        <p class="sw-goal-line">${escapeHtml(swarm.goal?.line || '按 L1/L2/L3 难度分级编排顶层、中层与底层中转站工人。')}</p>
+        <p class="sw-goal-line">${escapeHtml(swarm.goal?.line || '由 1层 L1 调度 2层 L2，L2 按需调度 3层 L3。')}</p>
       </section>
 
       <!-- 进行中卡 -->
@@ -1824,7 +1826,7 @@ function renderOverviewTab() {
         <div class="coord-copy">
           <div class="coord-head-line">
             <span class="coord-name">@${escapeHtml(formatActorDisplayName(coordinator.name || 'coordinator'))}</span>
-            ${renderDiffBadge(coordinator.difficulty || 'L3', 'top')}
+            ${renderDiffBadge(coordinator.difficulty || 'L1', 'top')}
             <span class="field-hint mono">${escapeHtml(coordinator.model || '')}</span>
           </div>
           <span class="coord-latest">${escapeHtml(coordinator.latestMessage || coordinator.taskSummary || '顶层规划与总控')}</span>
@@ -2216,9 +2218,9 @@ function renderLandingView() {
       <section class="sw-landing-hero">
         <div class="sw-landing-hero-title">开启新蜂群</div>
         <div class="sw-landing-tiers">
-          <span class="sw-tier-chip"><span class="diff-badge diff-l3">L3 顶层</span> ${escapeHtml(topLabel)}</span>
-          <span class="sw-tier-chip"><span class="diff-badge diff-l2">L2 中层</span> ${escapeHtml(midLabel)}</span>
-          <span class="sw-tier-chip"><span class="diff-badge diff-l1">L1 底层</span> ${escapeHtml(bottomLabel)}${!hasKey ? ' · <strong class="text-danger">未配密钥</strong>' : ''}</span>
+          <span class="sw-tier-chip"><span class="diff-badge diff-l1">1层 L1</span> ${escapeHtml(topLabel)}</span>
+          <span class="sw-tier-chip"><span class="diff-badge diff-l2">2层 L2</span> ${escapeHtml(midLabel)}</span>
+          <span class="sw-tier-chip"><span class="diff-badge diff-l3">3层 L3</span> ${escapeHtml(bottomLabel)}${!hasKey ? ' · <strong class="text-danger">未配密钥</strong>' : ''}</span>
         </div>
 
         ${canMessage ? `
@@ -2683,6 +2685,20 @@ function handleActionElement(target) {
         ui.isConfigDirty = true;
         render();
       }
+      break;
+    }
+    case 'set-mid-subagent': {
+      const nextVal = target.getAttribute('data-value') || 'flash';
+      const labelMap = {
+        flash: 'Flash（推荐 · 轻量快跑）',
+        inherit: 'Inherit（跟随当前主对话）',
+        pro: 'Pro（强推理 · 复杂攻坚）',
+        flash_lite: 'Flash Lite（极速极省）',
+      };
+      ui.draftConfig.midTier.model = nextVal;
+      ui.draftConfig.midTier.label = labelMap[nextVal] || nextVal;
+      ui.isConfigDirty = true;
+      render();
       break;
     }
     case 'set-mid-mode':

@@ -1,6 +1,11 @@
-# Hybrid Swarm（三层混合蜂群编排插件 v0.5.0）
+# Hybrid Swarm（三层逐级委派混合蜂群编排插件 v0.6.0）
 
-**Hybrid Swarm** 是一款将 Antigravity 原生 `/swarm` 能力与自定义 OpenAI 兼容中转站（Relay Coding Agent）深度融合的三层混合编排插件。它内置极简中文可视化控制台（蜂巢/消息流向图、2×2 成员详情仪表盘）与交互式任务确认卡，帮助你用最省配额的方式完成大型代码库探索、重构与并发开发。
+**Hybrid Swarm** 是一款将 Antigravity **Subagent** 与自定义 **OpenAI 兼容中转站（Relay Coding Agent）** 深度融合的三层混合编排插件。它采用 **`L1 顶层 → L2 中层 → L3 底层 → L2 验收 → L1 签收`** 逐级委派架构，内置极简中文可视化控制台（蜂巢/消息流向图、2×2 成员详情仪表盘）与交互式任务确认卡，帮助你用最省配额的方式完成大型代码库探索、重构与并发开发。
+
+## v0.6.0 更新亮点
+
+- **极简逐级委派架构（彻底舍弃原生 `/swarm`）**：由 **1层 L1 直接调度 2层 L2**，**2层 L2 在有需要时自主调度并验收 3层 L3**（L2 默认采用开启 `EnableMCPTools` 权限的 AGY Subagent，默认 `flash` 档位，从左到右可选 `Inherit / Pro / Flash / Lite`，亦可切换为其他中转站 Relay）。
+- **全站统一精简命名**：统一为 **`1层 L1`（金色王冠蜂王）** → **`2层 L2`（蓝紫工蜂）** → **`3层 L3`（青绿工蜂）**。
 
 ## v0.5.0 更新亮点
 
@@ -41,19 +46,17 @@
    > `ui/dist/app.html` 已预打包为单文件 HTML；如需二次修改前端 UI，可在 `ui/` 目录执行 `npm install && node build.mjs`。
 3. 在 Antigravity 的 **Customizations（自定义）** 中确认已启用 **Hybrid Swarm**，打开 **Hybrid Swarm** 面板进入「模型与中转站配置」填入你的 OpenAI 兼容中转站地址与 API Key（支持一键「获取模型」和「测试连通」）。
 
-## 三层架构分工
+## 三层架构
 
-1. **顶层（Top Tier — L3 架构规划与最终签收）**
-   - 默认模型：`gemini-4-neon-high`
-   - 负责拆解需求、精读核心 3～5 段源码、把控架构边界与最终验收，不浪费高阶配额做批量读文件或机械修改。
-2. **中层（Middle Tier — L2 疑难模块与 Diff 验收）**
-   - 默认模型：`gemini-4-hydrogen-high`（基于原生 Swarm Worker）
-   - 负责复杂并发/状态机开发及对底层产出的 `git diff` / 测试审查。支持设为 `auto`（小任务自动跳过中层，直接走 Top + Bottom 省配额模式）、`always` 或 `never`。
-3. **底层（Bottom Tier — L1 批量探索、常规实现与测试）**
-   - 默认示例：`custom-relay` 中转站 / `deepseek-chat`（思考深度默认 `high`，可在配置面板替换为任意模型）
-   - 通过内置 MCP 服务 `hybrid-swarm_relay` 驱动，支持任意 OpenAI 兼容 `/v1/chat/completions` 接口，可对单个子任务按需切换思考深度（`off` / `low` / `high` / `max`）。
-   - **默认上下文与输出配额**：收录模型默认配置 `800K` 上下文窗口（`contextWindow`）与自定义最大输出 Token（`maxOutputTokens`）。
-   - **默认多模态视觉支持**：默认开启 `supportsVision: true`，支持通过 `start_relay_worker` 的 `images` 参数传入图片路径，或由底层 Worker 自主调用只读工具 `read_image` 处理批量截图、拼图与 UI 走查。
+1. **1层 L1**
+   - 载体：当前 AGY 主对话窗口
+   - 负责总体决策、直接调度 2层 L2 与最终签收。
+2. **2层 L2**
+   - 载体：默认 **AGY Subagent**（从左到右 `Inherit / Pro / Flash / Lite`，默认 **`Flash`**），或切换为 **其他中转站 Relay**（支持精确指定模型与 `off / low / high / max` 思考深度）。
+   - 承接 L1 任务，有需要时自主调度 3层 L3 并行执行、验收 `git diff` 与测试并打回返工，闭环后交付给 L1。
+3. **3层 L3**
+   - 默认示例：`custom-relay` 中转站 / `deepseek-chat`（思考深度默认 `high`，可按需覆盖 `off / low / high / max`）。
+   - 通过内置 MCP 服务 `hybrid-swarm_relay` 驱动，支持任意 OpenAI 兼容 `/v1/chat/completions` 接口、默认 `800K` 上下文窗口、SSE 流式与多模态看图（`read_image` / `images`）。
 
 ## 快速使用
 
@@ -68,12 +71,7 @@
 - 所有中转站 API Key 均在插件配置面板内直接保存至插件本地数据目录（`${PLUGIN_DATA}`），**不会**写入对话历史，也**不会**在工具返回中回显明文。
 - 若运行底层任务时提示 `MISSING_API_KEY`，助手会自动打开配置面板供你安全录入。
 
-## 与原生 `/swarm` 的关系
-
-- `Hybrid Swarm` 完整集成并遵守原生 `/swarm` 协议（消息板、监控、面板展示、Worktree/Share 隔离），并要求原生中文任务/线程标题统一使用简体中文。
-- **低成本 `monitor` 规则**：启用原生 `swarm_monitor` 时必须显式指定低成本模型（统一使用 `gemini-4-hydrogen-low`，备选 `gemini-4-hydrogen-medium`），禁止省略 `model` 参数以免继承顶层高阶模型空耗配额；纯 L1 简单任务或不需要监控时严禁开启 `monitor`。
-
 ## 引擎可靠性与故障降级特性
 
 - **SSE 流式与双层上下文防爆**：底层引擎采用 SSE 流式请求防止 30s 超时，支持多轮 `reasoning_content` 原样回传；内置双层上下文保护（早期工具输出与旧图零成本折叠 + 触及 `80%` `contextWindow` 自动 LLM 压缩）。
-- **失败断点续跑与两振阶梯降级**：底层任务中途失败时仍会保留断点 `sessionId` 供重试或降低 `reasoningEffort` 续跑；同一报错返工 2 次未果或底层持续不可用时，触发两振熔断并阶梯降级由中层原生 Swarm Worker（`gemini-4-hydrogen-high` / `gemini-4-hydrogen-medium`）接管补跑，绝不让顶层下场批量读文件或吞多张高清大图。
+- **失败断点续跑与两振阶梯降级**：底层任务中途失败时仍会保留断点 `sessionId` 供重试或降低 `reasoningEffort` 续跑；同一报错返工 2 次未果或底层持续不可用时，触发两振熔断并阶梯降级由 L2 中层（Subagent 或中转站 Relay）接管补跑，绝不让 L1 顶层下场批量读文件或吞多张高清大图。

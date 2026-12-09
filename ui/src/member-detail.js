@@ -220,7 +220,7 @@ export function renderMemberDetailView(memberId, ctx) {
 
   const tierLabel =
     member.difficulty ||
-    (member.tier === 'top' ? 'L3' : member.tier === 'mid' ? 'L2' : member.tier === 'bottom' ? 'L1' : 'L1');
+    (member.tier === 'top' ? 'L1' : member.tier === 'mid' ? 'L2' : member.tier === 'bottom' ? 'L3' : 'L3');
   const modelName = String(w?.model || member.model || '未配置模型');
   const roleLabel = String(member.role || member.duty || member.title || '').trim();
   const reasoningEffort = String(w?.reasoningEffort || member.reasoningEffort || '');
@@ -480,7 +480,7 @@ export function renderMemberDetailView(memberId, ctx) {
           <div class="md-card md-card-ctx">
             <div class="md-card-head">
               <h3 class="md-card-title">额度与运行归属</h3>
-              <span class="pill pill-subtle">${member.tier === 'top' ? 'L3 顶层' : 'L2 中层'}</span>
+              <span class="pill pill-subtle">${member.tier === 'top' ? '1层 L1' : '2层 L2'}</span>
             </div>
             <div class="md-ctx-num">
               <span class="md-ctx-host">AGY 宿主内置额度</span>

@@ -199,7 +199,7 @@ export function getHiveLayoutMeta(swarmView, graphUi) {
     id: 'coordinator',
     name: 'coordinator',
     tier: 'top',
-    difficulty: 'L3',
+    difficulty: 'L1',
     roleLabel: '顶层总控',
     status: 'idle',
   };
@@ -610,7 +610,7 @@ function renderMentionSvg(swarmView, graphUi, visibleEvents, activeEvent) {
     id: 'coordinator',
     name: 'coordinator',
     tier: 'top',
-    difficulty: 'L3',
+    difficulty: 'L1',
     roleLabel: '顶层总控',
     status: 'idle',
   };
@@ -701,7 +701,7 @@ function renderMentionSvg(swarmView, graphUi, visibleEvents, activeEvent) {
     .map((n) => {
       const st = getStatusStroke(n.status);
       const displayName = formatActorDisplayName(n.name || n.id);
-      const tierCode = TIER_META[n.tier]?.code || 'L1';
+      const tierCode = TIER_META[n.tier]?.code || 'L3';
       const label = `@${truncateText(displayName, 14)}`;
       const textW = estimateVisualTextWidth(label);
       const capW = Math.max(122, Math.min(204, Math.ceil(textW + 72)));
@@ -732,12 +732,12 @@ function renderMentionSvg(swarmView, graphUi, visibleEvents, activeEvent) {
             ${renderEmbeddedBee('top', x0 + 19, n.y, 17)}
             <text x="${(x0 + 34).toFixed(1)}" y="${(n.y + 4).toFixed(1)}" class="graph-center-title" style="font-size:11.5px;">${escapeHtml(label)}</text>
             <rect x="${tierPillX.toFixed(1)}" y="${tierPillY.toFixed(1)}" width="22" height="16" rx="5" fill="rgba(250,204,21,0.18)"/>
-            <text x="${(tierPillX + 11).toFixed(1)}" y="${(n.y + 3.5).toFixed(1)}" text-anchor="middle" class="graph-tier-tag is-l3">${tierCode}</text>
+            <text x="${(tierPillX + 11).toFixed(1)}" y="${(n.y + 3.5).toFixed(1)}" text-anchor="middle" class="graph-tier-tag is-l1">${tierCode}</text>
           </g>
         `;
       }
 
-      const tierTagCls = n.tier === 'mid' ? 'is-l2' : 'is-l1';
+      const tierTagCls = n.tier === 'mid' ? 'is-l2' : 'is-l3';
       const tierTagFill = n.tier === 'mid' ? 'rgba(99,102,241,0.14)' : 'rgba(20,184,166,0.14)';
 
       return `
@@ -866,7 +866,7 @@ export function renderGraphHoverCardContent(item) {
         : (m.status === 'error' || m.status === 'aborted')
           ? 'pill-danger'
           : 'pill-subtle';
-  const diffCls = m.tier === 'top' ? 'diff-l3' : m.tier === 'mid' ? 'diff-l2' : 'diff-l1';
+  const diffCls = m.tier === 'top' ? 'diff-l1' : m.tier === 'mid' ? 'diff-l2' : 'diff-l3';
   const modeText = m.mode === 'workspace-write' ? '可写改码' : m.mode === 'read-only' ? '只读探路' : '';
   const modCount = Array.isArray(m.modifiedFiles) ? m.modifiedFiles.length : 0;
   const summaryText = m.taskSummary || m.roleLabel || tierInfo.full;

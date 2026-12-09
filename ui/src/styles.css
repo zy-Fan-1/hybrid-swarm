@@ -6,7 +6,7 @@
   --hs-bg-hover: rgba(15, 23, 42, 0.035);
   --hs-bg-inverse: var(--color-background-inverse, #181a1f);
 
-  /* 原生 Swarm 极简语义色（低饱和鼠尾草绿 / 柔和蓝 / 暖琥珀 / 柔红） */
+  /* 极简语义色（低饱和鼠尾草绿 / 柔和蓝 / 暖琥珀 / 柔红） */
   --sw-sage: #5a9a56;
   --sw-sage-bg: #f2f7f1;
   --sw-sage-border: rgba(90, 154, 86, 0.30);
@@ -325,21 +325,21 @@ button, input, select, textarea {
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
-.diff-l3 {
+.diff-l1 {
   background: rgba(234, 179, 8, 0.14);
   color: #a16207;
 }
-[data-theme="dark"] .diff-l3 { color: #facc15; }
+[data-theme="dark"] .diff-l1 { color: #facc15; }
 .diff-l2 {
   background: rgba(99, 102, 241, 0.12);
   color: #4f46e5;
 }
 [data-theme="dark"] .diff-l2 { color: #a5b4fc; }
-.diff-l1 {
+.diff-l3 {
   background: rgba(20, 184, 166, 0.12);
   color: #0f766e;
 }
-[data-theme="dark"] .diff-l1 { color: #5eead4; }
+[data-theme="dark"] .diff-l3 { color: #5eead4; }
 
 /* Minimalist Top Bar (Swarm Style) */
 .sw-header {
@@ -1581,11 +1581,11 @@ button, input, select, textarea {
   font-size: 9.5px;
   font-weight: 700;
 }
-.graph-tier-tag.is-l3 { fill: #facc15; }
+.graph-tier-tag.is-l1 { fill: #facc15; }
 .graph-tier-tag.is-l2 { fill: #4f46e5; }
-.graph-tier-tag.is-l1 { fill: #0f766e; }
+.graph-tier-tag.is-l3 { fill: #0f766e; }
 [data-theme="dark"] .graph-tier-tag.is-l2 { fill: #a5b4fc; }
-[data-theme="dark"] .graph-tier-tag.is-l1 { fill: #5eead4; }
+[data-theme="dark"] .graph-tier-tag.is-l3 { fill: #5eead4; }
 
 .graph-node-title {
   font-size: 11px;

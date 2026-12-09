@@ -10,9 +10,9 @@ export const STATUS_LABELS = {
 };
 
 export const TIER_META = {
-  top: { code: 'L3', short: '顶层总控', full: 'L3 顶层规划与总控' },
-  mid: { code: 'L2', short: '中层攻坚', full: 'L2 中层原生蜂群' },
-  bottom: { code: 'L1', short: '底层执行', full: 'L1 底层中转站工人' },
+  top: { code: 'L1', short: '1层', full: '1层 L1' },
+  mid: { code: 'L2', short: '2层', full: '2层 L2' },
+  bottom: { code: 'L3', short: '3层', full: '3层 L3' },
 };
 
 export const EVENT_KIND_LABELS = {
