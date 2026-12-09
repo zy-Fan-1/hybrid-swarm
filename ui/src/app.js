@@ -413,6 +413,163 @@ function formatCompactTokens(n) {
   return String(Math.round(n));
 }
 
+// ---------- 三层消耗 / AGY 限额 辅助 ----------
+
+/** 百分比：整数不带小数，否则保留 1 位小数；非法值返回 '—'。 */
+function formatPercent1(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/** 倒计时：把毫秒差格式化为「3天2小时 / 5小时12分 / 8分 / 23秒」等简短文案。 */
+function formatCountdown(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return '—';
+  if (n <= 0) return '已重置';
+  const totalSec = Math.floor(n / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  if (d > 0) return `${d}天${h}小时`;
+  if (h > 0) return `${h}小时${m}分`;
+  if (m > 0) return `${m}分`;
+  return `${totalSec}秒`;
+}
+
+/** 限额窗口英文/代号 → 中文短标签。 */
+function agyWindowLabel(win) {
+  const w = String(win || '').toLowerCase();
+  if (w === 'weekly' || w === 'week' || w === '7d') return '周';
+  if (w === '5h' || w === 'fivehour' || w === 'five-hours' || w === '5-hours') return '5h';
+  return String(win || '');
+}
+
+/**
+ * 概览页紧凑「三层消耗对比 + 可选 AGY 账号限额」区块。
+ * - 三层消耗：仅在 usageSummary 有数据（totalTokens>0 或存在成员/请求）时渲染；
+ * - AGY 限额：仅在 state.agyQuota.groups 存在且非空时渲染，无数据时完全不占空间。
+ * @returns {string} 可为空字符串
+ */
+function renderSwarmUsageBlock(swarm) {
+  const usageSummary =
+    swarm && swarm.usageSummary && typeof swarm.usageSummary === 'object' ? swarm.usageSummary : null;
+  const quota =
+    ui.serverState && ui.serverState.agyQuota && typeof ui.serverState.agyQuota === 'object'
+      ? ui.serverState.agyQuota
+      : null;
+  const quotaGroups =
+    quota && Array.isArray(quota.groups)
+      ? quota.groups.filter((g) => g && Array.isArray(g.buckets) && g.buckets.length > 0)
+      : [];
+
+  const agy = (usageSummary && usageSummary.agy) || {};
+  const relay = (usageSummary && usageSummary.relay) || {};
+  const hasUsage =
+    Boolean(usageSummary) &&
+    (Number(usageSummary.totalTokens) > 0 ||
+      Number(agy.totalTokens) > 0 ||
+      Number(relay.totalTokens) > 0 ||
+      Number(agy.requestCount) > 0 ||
+      Number(relay.requestCount) > 0 ||
+      Number(agy.memberCount) > 0 ||
+      Number(relay.memberCount) > 0);
+
+  if (!hasUsage && quotaGroups.length === 0) return '';
+
+  let out = '';
+
+  if (hasUsage) {
+    const totalTokens = Number(usageSummary.totalTokens) || (Number(agy.totalTokens) || 0) + (Number(relay.totalTokens) || 0);
+    const agyTokens = Number(agy.totalTokens) || 0;
+    const relayTokens = Number(relay.totalTokens) || 0;
+    const agyReq = Number(agy.requestCount) || 0;
+    const relayReq = Number(relay.requestCount) || 0;
+    const cacheHit =
+      agy.cacheHitPercent != null && Number.isFinite(Number(agy.cacheHitPercent))
+        ? Number(agy.cacheHitPercent)
+        : null;
+    const relayShareRaw = usageSummary.relaySharePercent;
+    const relayShare =
+      relayShareRaw != null && Number.isFinite(Number(relayShareRaw))
+        ? Math.max(0, Math.min(100, Number(relayShareRaw)))
+        : null;
+
+    out += `
+      <section class="sw-card ov-usage-card">
+        <div class="ov-card-head">
+          <span class="ov-card-title"><span class="dot dot-info"></span>三层消耗对比</span>
+          <span class="field-hint mono">合计 ${escapeHtml(formatCompactTokens(totalTokens))} Tok</span>
+        </div>
+        <div class="ov-usage-grid">
+          <div class="ov-usage-col">
+            <span class="ov-usage-col-title">AGY 内部（L1+L2）</span>
+            <div class="ov-usage-metrics">
+              <span><strong>${escapeHtml(formatCompactTokens(agyTokens))}</strong> Tok</span>
+              ${cacheHit != null ? `<span class="ov-usage-cache">缓存命中 <strong>${escapeHtml(formatPercent1(cacheHit))}%</strong></span>` : ''}
+              <span><strong>${escapeHtml(formatNumber(agyReq))}</strong> 请求</span>
+            </div>
+          </div>
+          <div class="ov-usage-col">
+            <span class="ov-usage-col-title">中转站（L3/Relay）</span>
+            <div class="ov-usage-metrics">
+              <span><strong>${escapeHtml(formatCompactTokens(relayTokens))}</strong> Tok</span>
+              <span><strong>${escapeHtml(formatNumber(relayReq))}</strong> 请求</span>
+            </div>
+          </div>
+        </div>
+        ${relayShare != null ? `
+          <div class="ov-usage-share">
+            <div class="ov-share-bar" title="中转站分担 ${escapeHtml(formatPercent1(relayShare))}%">
+              <span class="ov-share-fill" style="width:${relayShare}%"></span>
+            </div>
+            <span class="field-hint">中转站分担 <strong>${escapeHtml(formatPercent1(relayShare))}%</strong></span>
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
+  if (quotaGroups.length > 0) {
+    const observedAt = Number(quota.observedAt);
+    const observedStr = Number.isFinite(observedAt) ? formatTimeShort(observedAt) : '';
+    const emailMasked = quota.emailMasked ? String(quota.emailMasked) : '';
+    out += `
+      <section class="sw-card ov-quota-card">
+        <div class="ov-card-head">
+          <span class="ov-card-title"><span class="dot dot-info"></span>AGY 账号限额</span>
+          ${emailMasked ? `<span class="field-hint mono" title="${escapeHtml(`观测于 ${observedStr || '—'}`)}">${escapeHtml(emailMasked)}</span>` : ''}
+        </div>
+        <div class="ov-quota-groups">
+          ${quotaGroups.map((g) => {
+            const displayName = String(g.displayName || 'AGY');
+            const buckets = g.buckets.filter((b) => b);
+            const titleParts = buckets.map((b) => {
+              const resetIn = Number(b.resetTimeMs) ? formatCountdown(Number(b.resetTimeMs) - Date.now()) : '—';
+              return `${agyWindowLabel(b.window)} 剩余 ${formatPercent1(b.remainingPercent)}%（${resetIn}后重置）`;
+            });
+            const titleExtra = [];
+            if (observedStr) titleExtra.push(`观测于 ${observedStr}`);
+            if (emailMasked) titleExtra.push(emailMasked);
+            const title = [...titleParts, ...titleExtra].join(' · ');
+            return `
+              <div class="ov-quota-group" title="${escapeHtml(title)}">
+                <span class="ov-quota-name">${escapeHtml(displayName)}</span>
+                ${buckets.map((b) => `
+                  <span class="ov-quota-pill">${escapeHtml(agyWindowLabel(b.window))} <strong>${escapeHtml(formatPercent1(b.remainingPercent))}%</strong></span>
+                `).join('')}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  return out;
+}
+
 function clampInt(val, min, max, fallback) {
   const n = Number.parseInt(val, 10);
   if (!Number.isFinite(n)) return fallback;
@@ -637,6 +794,10 @@ function normalizeStatePayload(raw) {
         events: Array.isArray(raw.swarmView.events) ? raw.swarmView.events : [],
         midTierStandby: raw.swarmView.midTierStandby || null,
         summary: raw.swarmView.summary || {},
+        usageSummary:
+          raw.swarmView.usageSummary && typeof raw.swarmView.usageSummary === 'object'
+            ? raw.swarmView.usageSummary
+            : null,
         updatedAt: raw.swarmView.updatedAt,
       }
     : createFallbackSwarmView(mergedConfig, workers);
@@ -654,6 +815,9 @@ function normalizeStatePayload(raw) {
       : FALLBACK_AGY_MODELS,
     swarmView,
     taskCards,
+    // 可选：AGY 账号限额（可能为 null / undefined，缺省不渲染）
+    agyQuota:
+      raw.agyQuota && typeof raw.agyQuota === 'object' ? raw.agyQuota : null,
   };
 }
 
@@ -1694,6 +1858,9 @@ function renderOverviewTab() {
         <h2 class="sw-goal-title">${escapeHtml(swarm.goal?.title || 'Hybrid Swarm 控制台')}</h2>
         <p class="sw-goal-line">${escapeHtml(swarm.goal?.line || '由 1层 L1 调度 2层 L2，L2 按需调度 3层 L3。')}</p>
       </section>
+
+      <!-- 三层消耗对比 + 可选 AGY 限额（无数据则完全不渲染） -->
+      ${renderSwarmUsageBlock(swarm)}
 
       <!-- 进行中卡 -->
       ${runningMembers.length > 0 ? `

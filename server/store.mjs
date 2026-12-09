@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { readAgyConversationTelemetry, readAgyQuotaSnapshot } from "./agy-telemetry.mjs";
 
 /**
  * Antigravity 可选模型目录（严格对齐宿主支持列表）
@@ -1006,6 +1007,7 @@ export class HybridSwarmStore {
     return {
       activeSwarmId: targetSwarmId,
       swarms: this.listSwarms(targetSwarmId),
+      agyQuota: readAgyQuotaSnapshot(),
       config: this.getPublicConfig(),
       providers: this.getSanitizedProviders(),
       workers: scopedWorkers.slice(0, maxWorkersInView).map((w) =>
@@ -1242,6 +1244,9 @@ export class HybridSwarmStore {
           ...(rawMember.workerId || prev.workerId
             ? { workerId: String(rawMember.workerId ?? prev.workerId).trim() }
             : {}),
+          ...(rawMember.conversationId || prev.conversationId
+            ? { conversationId: String(rawMember.conversationId ?? prev.conversationId).trim() }
+            : {}),
           ...(Array.isArray(rawMember.modifiedFiles) || Array.isArray(prev.modifiedFiles)
             ? {
                 modifiedFiles: Array.isArray(rawMember.modifiedFiles)
@@ -1307,6 +1312,129 @@ export class HybridSwarmStore {
       removedWorkers = this.clearFinishedWorkers(id);
     }
     return { removedWorkers, swarmView: this.getSwarmView(id) };
+  }
+
+  /**
+   * 对蜂群视图做 AGY 真实 telemetry 丰富（L1 顶层 + 带 conversationId 的 L2），
+   * 并计算 swarm.usageSummary。任何异常静默兜底，原样返回视图。
+   */
+  _enrichSwarmViewWithTelemetry(swarmView) {
+    try {
+      if (!swarmView || typeof swarmView !== "object") return swarmView;
+      const members = Array.isArray(swarmView.members) ? swarmView.members : [];
+      const swarmId = swarmView.swarmId;
+      for (const m of members) {
+        if (!m || typeof m !== "object") continue;
+        let convId = m.conversationId;
+        // L1 主对话：若无 conversationId，默认尝试用当前 swarm.id
+        if (!convId && m.tier === "top") convId = swarmId;
+        if (!convId) continue;
+        // 仅对 L1 top 与 L2 mid 读取 AGY 内部消耗
+        if (m.tier !== "top" && m.tier !== "mid") continue;
+        const telemetry = readAgyConversationTelemetry(convId);
+        if (!telemetry) continue;
+        this._applyTelemetryToMember(m, telemetry);
+      }
+      swarmView.usageSummary = this._computeUsageSummary(members);
+      return swarmView;
+    } catch {
+      return swarmView;
+    }
+  }
+
+  /**
+   * 把单条 AGY telemetry 合并进成员本身及其最新一轮 run
+   */
+  _applyTelemetryToMember(member, telemetry) {
+    const usage = (telemetry && telemetry.usage) || {};
+    const agyUsage = {
+      inputTokens: usage.inputTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      thinkingTokens: usage.thinkingTokens,
+      totalTokens: usage.totalTokens,
+      cacheHitPercent: usage.cacheHitPercent,
+    };
+    member.usage = { ...(member.usage || {}), ...agyUsage };
+    if (telemetry.lastPromptTokens != null) member.lastPromptTokens = telemetry.lastPromptTokens;
+    if (telemetry.contextWindow != null) member.contextWindow = telemetry.contextWindow;
+    member.contextStats = telemetry.contextStats || member.contextStats;
+    if (telemetry.actualModel) member.actualModel = telemetry.actualModel;
+    if (telemetry.responseModel) member.responseModel = telemetry.responseModel;
+    member.telemetrySource = "agy-sqlite";
+    member.requestCount = telemetry.requestCount;
+    member.compactionCount = telemetry.compactionCount;
+
+    const runs = Array.isArray(member.runs) ? member.runs : [];
+    if (runs.length > 0) {
+      const last = runs[runs.length - 1];
+      last.usage = { ...(last.usage || {}), ...agyUsage };
+      if (telemetry.lastPromptTokens != null) last.lastPromptTokens = telemetry.lastPromptTokens;
+      if (telemetry.contextWindow != null) last.contextWindow = telemetry.contextWindow;
+      last.contextStats = telemetry.contextStats || last.contextStats;
+      if (telemetry.actualModel) last.actualModel = telemetry.actualModel;
+      last.telemetrySource = "agy-sqlite";
+    }
+  }
+
+  /**
+   * 汇总 AGY / Relay 两条链路的 Token 消耗（互斥归类，避免重复累计）
+   */
+  _computeUsageSummary(members) {
+    const agy = {
+      totalTokens: 0,
+      promptTokens: 0,
+      cacheReadTokens: 0,
+      completionTokens: 0,
+      thinkingTokens: 0,
+      cacheHitPercent: null,
+      requestCount: 0,
+      memberCount: 0,
+    };
+    const relay = {
+      totalTokens: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      requestCount: 0,
+      memberCount: 0,
+    };
+    const list = Array.isArray(members) ? members : [];
+    for (const m of list) {
+      if (!m || typeof m !== "object") continue;
+      const u = m.usage || {};
+      const isAgyMember =
+        m.telemetrySource === "agy-sqlite" || m.tier === "top" || (m.tier === "mid" && !m.workerId);
+      const isRelayMember =
+        !isAgyMember &&
+        (m.tier === "bottom" || m.telemetrySource === "relay" || Boolean(m.workerId));
+      if (isAgyMember) {
+        agy.memberCount += 1;
+        agy.totalTokens += Number(u.totalTokens || 0);
+        agy.promptTokens += Number(u.promptTokens || 0);
+        agy.cacheReadTokens += Number(u.cacheReadTokens || 0);
+        agy.completionTokens += Number(u.completionTokens || 0);
+        agy.thinkingTokens += Number(u.thinkingTokens || 0);
+        agy.requestCount += Number(
+          m.requestCount || (m.contextStats && m.contextStats.requestCount) || 0
+        );
+      } else if (isRelayMember) {
+        relay.memberCount += 1;
+        const tu = m.totalUsage || u;
+        relay.totalTokens += Number(tu.totalTokens || 0);
+        relay.promptTokens += Number(tu.promptTokens || 0);
+        relay.completionTokens += Number(tu.completionTokens || 0);
+        relay.requestCount += Number(m.runCount || m.requestCount || 0);
+      }
+    }
+    agy.cacheHitPercent =
+      agy.promptTokens > 0
+        ? Number(((agy.cacheReadTokens / agy.promptTokens) * 100).toFixed(1))
+        : null;
+    const totalTokens = agy.totalTokens + relay.totalTokens;
+    const relaySharePercent =
+      totalTokens > 0 ? Number(((relay.totalTokens / totalTokens) * 100).toFixed(1)) : 0;
+    return { agy, relay, totalTokens, relaySharePercent };
   }
 
   /**
@@ -1572,6 +1700,7 @@ export class HybridSwarmStore {
         latestMessage: truncateText(liveMessage, 180),
         ...(actorEv ? { latestSeq: actorEv.seq } : {}),
         workerId: w.id,
+        ...(persistedMatch?.conversationId ? { conversationId: persistedMatch.conversationId } : {}),
         sessionId: w.sessionId,
         mode: w.mode,
         steps: w.steps,
@@ -1766,6 +1895,7 @@ export class HybridSwarmStore {
       tier: "top",
       difficulty: "L1",
       model: persistedCoord?.model || this.config.topTier.model,
+      conversationId: persistedCoord?.conversationId || id,
       roleLabel: persistedCoord?.roleLabel || "顶层规划总控",
       taskSummary:
         persistedCoord?.taskSummary ||
@@ -1840,7 +1970,7 @@ export class HybridSwarmStore {
           }
         : null;
 
-    return {
+    const swarmView = {
       swarmId: id,
       goal: {
         title: goalTitle,
@@ -1860,6 +1990,7 @@ export class HybridSwarmStore {
       },
       updatedAt: topo.updatedAt || nowIso,
     };
+    return this._enrichSwarmViewWithTelemetry(swarmView);
   }
 
   // =========================================================

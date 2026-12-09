@@ -261,12 +261,28 @@ export function renderMemberDetailView(memberId, ctx) {
         : null;
   const preFoldPeak = num(ctxStats?.preFoldPeakTokens, 0);
   const foldedCount = num(ctxStats?.foldedCount, 0);
-  const compactions = num(w?.compactions ?? member.compactions ?? 0, 0);
+  const compactions = num(w?.compactions ?? member.compactions ?? ctxStats?.compactionCount ?? 0, 0);
   const hasContextStats =
     Boolean(ctxStats) && (preFoldPeak > lastPromptTokens || compactions > 0 || foldedCount > 0);
 
+  // ---------- AGY 本地实时遥测识别（agy-sqlite） ----------
+  const telemetrySource = String(
+    w?.telemetrySource || member.telemetrySource || activeRun?.telemetrySource || '',
+  );
+  const ctxSource = String(ctxStats?.source || '');
+  const isAgyLocal = telemetrySource === 'agy-sqlite' || ctxSource === 'agy-sqlite';
+  const actualModel = String(w?.actualModel || member.actualModel || activeRun?.actualModel || '');
+  const configuredModel = String(member.model || '');
+  const showActualModel = Boolean(isAgyLocal && actualModel && actualModel !== configuredModel);
+
   let ctxFoot;
-  if (hasContextStats) {
+  if (isAgyLocal) {
+    const segs = [];
+    if (hasContextMetric) segs.push(`占用 ${esc(ctxPct.toFixed(1))}%`);
+    if (compactions > 0) segs.push(`上下文压缩 ${esc(formatNumber(compactions))} 次`);
+    if (segs.length === 0) segs.push('AGY 本地实时采集上下文');
+    ctxFoot = segs.join(' · ');
+  } else if (hasContextStats) {
     ctxFoot =
       `折叠统计：原始 ${esc(formatCompactTokens(preFoldPeak))} → 当前 ${esc(formatCompactTokens(lastPromptTokens))}` +
       `（防爆阈值 ${esc(ctxWinCompact)}${compactions > 0 ? ` · 自动压缩 ${esc(formatNumber(compactions))} 次` : ''}）`;
@@ -278,9 +294,25 @@ export function renderMemberDetailView(memberId, ctx) {
 
   // ---------- Token / 耗时 / 步数（usage 兼容 worker / member） ----------
   const usage = w?.usage || member.usage || {};
-  const promptTokens = num(usage.promptTokens, 0);
+  const promptTokens = num(usage.promptTokens ?? usage.inputTokens, 0);
   const completionTokens = num(usage.completionTokens, 0);
-  const totalTokens = num(usage.totalTokens, promptTokens + completionTokens);
+  const cacheReadTokens = num(usage.cacheReadTokens, 0);
+  const thinkingTokens = num(usage.thinkingTokens, 0);
+  const totalTokens = num(usage.totalTokens, promptTokens + completionTokens + thinkingTokens);
+  const cacheHitPercent =
+    usage.cacheHitPercent != null && Number.isFinite(Number(usage.cacheHitPercent))
+      ? num(usage.cacheHitPercent, 0)
+      : null;
+  const cacheHitLabel =
+    cacheHitPercent != null
+      ? Number.isInteger(cacheHitPercent)
+        ? String(cacheHitPercent)
+        : cacheHitPercent.toFixed(1)
+      : '';
+  const requestCount = num(
+    w?.requestCount ?? member.requestCount ?? usage.requestCount ?? ctxStats?.requestCount,
+    0,
+  );
   const steps = num(w?.steps, 0);
   const maxSteps = num(w?.maxSteps, 0);
   const stepsLabel =
@@ -357,8 +389,9 @@ export function renderMemberDetailView(memberId, ctx) {
     .slice(-12);
 
   const isHostQuotaMember =
-    member.tier === 'top' ||
-    (member.tier === 'mid' && !matchedWorker && !hasContextMetric && num(totalTokens, 0) === 0);
+    !isAgyLocal &&
+    (member.tier === 'top' ||
+      (member.tier === 'mid' && !matchedWorker && !hasContextMetric && num(totalTokens, 0) === 0));
   const swarmSummary = swarm.summary || {};
   const sentMsgCount = allEvents.filter((ev) => ev && memberKeys.has(String(ev.from))).length;
   const recvMsgCount = allEvents.filter((ev) => ev && memberKeys.has(String(ev.to))).length;
@@ -383,6 +416,8 @@ export function renderMemberDetailView(memberId, ctx) {
               <span class="pill ${esc(stMeta.cls || 'pill-subtle')}">
                 ${stMeta.pulse ? '<span class="pulse-dot"></span>' : ''}${esc(stMeta.label || statusKey || '未知')}
               </span>
+              ${isAgyLocal ? `<span class="pill md-agy-tag" title="数据来自 AGY 本地 SQLite 实时采集">AGY 本地实时</span>` : ''}
+              ${showActualModel ? `<span class="pill pill-subtle md-actual-model mono" title="真实执行模型">${esc(actualModel)}</span>` : ''}
             </div>
             <div class="md-hero-sub mono" title="${esc(heroSub)}">${esc(heroSub)}</div>
           </div>
@@ -562,6 +597,7 @@ export function renderMemberDetailView(memberId, ctx) {
         <div class="md-card md-card-ctx">
           <div class="md-card-head">
             <h3 class="md-card-title">上下文用量 · ${esc(ctxWinCompact)} 防爆</h3>
+            ${isAgyLocal ? '<span class="md-agy-tag-sm">AGY 本地实时</span>' : ''}
           </div>
           <div class="md-ctx-num ${ctxLevelClass}">
             ${hasContextMetric
@@ -578,6 +614,7 @@ export function renderMemberDetailView(memberId, ctx) {
         <div class="md-card md-card-tokens">
           <div class="md-card-head">
             <h3 class="md-card-title">Token 用量</h3>
+            ${isAgyLocal ? '<span class="md-agy-tag-sm">AGY 本地实时</span>' : ''}
           </div>
           <div class="md-token-pair">
             <div class="md-token-cell">
@@ -589,6 +626,15 @@ export function renderMemberDetailView(memberId, ctx) {
               <strong class="md-token-value mono">${completionTokens > 0 ? esc(formatCompactTokens(completionTokens)) : '—'}</strong>
             </div>
           </div>
+          ${isAgyLocal || cacheReadTokens > 0 || thinkingTokens > 0 ? `
+            <div class="md-token-extra">
+              ${cacheReadTokens > 0 || cacheHitPercent != null ? `
+                <span class="md-token-extra-item">缓存命中 <strong class="mono">${esc(formatCompactTokens(cacheReadTokens))}</strong>${cacheHitPercent != null ? `<span class="md-token-extra-pct">${esc(cacheHitLabel)}%</span>` : ''}</span>
+              ` : ''}
+              ${thinkingTokens > 0 ? `<span class="md-token-extra-item">思考 <strong class="mono">${esc(formatCompactTokens(thinkingTokens))}</strong></span>` : ''}
+              ${requestCount > 0 ? `<span class="md-token-extra-item">请求 <strong class="mono">${esc(formatNumber(requestCount))}</strong> 次</span>` : ''}
+            </div>
+          ` : ''}
           <div class="md-token-foot field-hint">
             <span>耗时 <strong data-live-elapsed="${isRunning && w?.id ? esc(w.id) : ''}">${esc(safeText(formatDuration, elapsedMs, '—'))}</strong></span>
             <span class="md-token-dot">·</span>

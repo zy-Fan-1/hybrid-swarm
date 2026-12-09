@@ -638,6 +638,10 @@ async function main() {
               threadId: z.string().optional(),
               latestMessage: z.string().optional(),
               workerId: z.string().optional(),
+              conversationId: z
+                .string()
+                .optional()
+                .describe("可选，AGY 会话 Conversation ID；传入后服务会只读解析该会话真实 Token/上下文/缓存消耗以展示 AGY 内部消耗"),
               modifiedFiles: z.array(z.string()).optional(),
               fileStats: z
                 .array(
@@ -651,9 +655,13 @@ async function main() {
               trace: z.array(z.any()).optional(),
               usage: z
                 .object({
+                  inputTokens: z.number().optional(),
                   promptTokens: z.number().optional(),
                   completionTokens: z.number().optional(),
                   totalTokens: z.number().optional(),
+                  cacheReadTokens: z.number().optional(),
+                  thinkingTokens: z.number().optional(),
+                  cacheHitPercent: z.number().optional(),
                 })
                 .optional(),
               contextWindow: z.number().optional(),

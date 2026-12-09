@@ -25,6 +25,7 @@ description: >-
 
 - 从 `<user_information>` 读取当前会话的 **`Conversation ID`**，调用 `open_dashboard`、`start_relay_worker`、`sync_swarm_topology`、`create_task_card`、`get_worker_status`、`get_task_card` 时，**必须传入 `swarmId: "<当前 Conversation ID>"`**（新会话顺手传简短中文 `title` / `swarmTitle`）。
 - 派活前先调用 `get_tier_config`（服务器：`hybrid-swarm_relay`），获取最新的 L1 / L2 / L3 模型配置与编排策略。
+- **AGY 内部消耗展示**：L1 主对话会自动按 `swarmId` 读取本地 AGY 会话消耗，L2 Subagent 可在 `sync_swarm_topology` 成员中传入 `conversationId` 以展示 AGY 内部真实 Token/上下文/缓存消耗。
 
 ## 2. 核心调度逻辑
 
