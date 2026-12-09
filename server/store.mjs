@@ -1033,7 +1033,27 @@ export class HybridSwarmStore {
       raw = safeReadJson(this.topologyPath, null);
     }
     const topo = this._normalizeRawTopology(raw);
+    let dirty = false;
+    if (Array.isArray(topo.members) && topo.members.length > 0) {
+      const runningWorkerIds = new Set(
+        (this.workers || [])
+          .filter((w) => (w.swarmId || "default") === id && w.status === "running")
+          .map((w) => w.id)
+      );
+      for (const m of topo.members) {
+        if (m && m.status === "running" && (!m.workerId || !runningWorkerIds.has(m.workerId))) {
+          m.status = "aborted";
+          if (!m.latestMessage || m.latestMessage === "执行中…" || m.latestMessage === "正在推进…") {
+            m.latestMessage = "服务已重启，先前运行中的任务已中断";
+          }
+          dirty = true;
+        }
+      }
+    }
     this.topologies.set(id, topo);
+    if (dirty && raw) {
+      safeWriteJson(this._topologyFilePath(id), topo);
+    }
     return topo;
   }
 

@@ -356,6 +356,13 @@ export function renderMemberDetailView(memberId, ctx) {
     .filter((ev) => ev && (memberKeys.has(String(ev.from)) || memberKeys.has(String(ev.to))))
     .slice(-12);
 
+  const isHostQuotaMember =
+    member.tier === 'top' ||
+    (member.tier === 'mid' && !matchedWorker && !hasContextMetric && num(totalTokens, 0) === 0);
+  const swarmSummary = swarm.summary || {};
+  const sentMsgCount = allEvents.filter((ev) => ev && memberKeys.has(String(ev.from))).length;
+  const recvMsgCount = allEvents.filter((ev) => ev && memberKeys.has(String(ev.to))).length;
+
   return `
     <section class="section">
       <div class="detail-backbar">
@@ -464,7 +471,90 @@ export function renderMemberDetailView(memberId, ctx) {
         </div>
       ` : ''}
 
-      <div class="md-grid">
+      ${isHostQuotaMember ? `
+        <div class="md-grid">
+          <div class="md-card md-card-ctx">
+            <div class="md-card-head">
+              <h3 class="md-card-title">额度与运行归属</h3>
+              <span class="pill pill-subtle">${member.tier === 'top' ? 'L3 顶层' : 'L2 中层'}</span>
+            </div>
+            <div class="md-ctx-num">
+              <span class="md-ctx-host">AGY 宿主内置额度</span>
+            </div>
+            <div class="md-ctx-foot field-hint">
+              当前模型 <span class="mono">${esc(modelName)}</span>，上下文窗口与 Token 计费由 Antigravity 宿主统一托管（插件侧不采集宿主私有账单）。
+            </div>
+          </div>
+
+          <div class="md-card md-card-tokens">
+            <div class="md-card-head">
+              <h3 class="md-card-title">${member.tier === 'top' ? '总控调度概览' : '中层协作概览'}</h3>
+            </div>
+            <div class="md-token-pair">
+              <div class="md-token-cell">
+                <span class="md-token-label">${member.tier === 'top' ? '子任务进度' : '发出消息'}</span>
+                <strong class="md-token-value mono">${member.tier === 'top'
+                  ? `${esc(formatNumber(num(swarmSummary.doneTasks, 0)))} / ${esc(formatNumber(num(swarmSummary.totalTasks, 0)))}`
+                  : esc(formatNumber(sentMsgCount))}</strong>
+              </div>
+              <div class="md-token-cell">
+                <span class="md-token-label">${member.tier === 'top' ? '协作消息' : '收到消息'}</span>
+                <strong class="md-token-value mono">${member.tier === 'top'
+                  ? esc(formatNumber(sentMsgCount + recvMsgCount))
+                  : esc(formatNumber(recvMsgCount))}</strong>
+              </div>
+            </div>
+            <div class="md-token-foot field-hint">
+              <span>发出 <strong>${esc(formatNumber(sentMsgCount))}</strong></span>
+              <span class="md-token-dot">·</span>
+              <span>收到 <strong>${esc(formatNumber(recvMsgCount))}</strong></span>
+              ${member.latestMessage ? `<span class="md-token-dot">·</span><span>${esc(oneLine(member.latestMessage, 32))}</span>` : ''}
+            </div>
+          </div>
+
+          ${fileRows.length > 0 ? `
+            <div class="md-card md-card-files">
+              <div class="md-card-head">
+                <h3 class="md-card-title">改动文件</h3>
+                <span class="pill pill-subtle">${esc(formatNumber(fileRows.length))}</span>
+              </div>
+              <div class="md-file-list">
+                ${fileRows.map((f) => `
+                  <div class="md-file-row">
+                    <span class="md-file-path mono" title="${esc(f.path)}">${esc(f.path)}</span>
+                    <span class="md-file-diff mono">
+                      <span class="md-diff-add">+${esc(formatNumber(f.added))}</span>
+                      <span class="md-diff-del">-${esc(formatNumber(f.removed))}</span>
+                    </span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${traceRecords.length > 0 ? `
+            <div class="md-card md-card-trace">
+              <div class="md-card-head">
+                <h3 class="md-card-title">工具轨迹</h3>
+                <span class="pill pill-subtle">${esc(formatNumber(traceRecords.length))}</span>
+              </div>
+              <div class="md-trace-list">
+                ${traceRecords.map((rec) => `
+                  <details class="md-trace-item">
+                    <summary class="md-trace-row">
+                      <span class="md-trace-mark ${MARK_CLASS[rec.mark] || 'md-mark-pending'}">${MARK_GLYPH[rec.mark] || '◌'}</span>
+                      <span class="md-trace-tool mono">${esc(rec.tool)}</span>
+                      <span class="md-trace-summary">${esc(rec.summary)}</span>
+                    </summary>
+                    <pre class="trace-detail">${esc(rec.detail || '（无更多详情）')}</pre>
+                  </details>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      ` : `
+        <div class="md-grid">
         <div class="md-card md-card-ctx">
           <div class="md-card-head">
             <h3 class="md-card-title">上下文用量 · ${esc(ctxWinCompact)} 防爆</h3>
@@ -549,6 +639,7 @@ export function renderMemberDetailView(memberId, ctx) {
           `}
         </div>
       </div>
+      `}
 
       <div class="md-secondary">
         ${rawTask ? `

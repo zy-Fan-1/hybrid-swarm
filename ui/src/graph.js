@@ -238,7 +238,7 @@ export function getHiveLayoutMeta(swarmView, graphUi) {
   }
 
   const hasSecondRing = cells.length > 6;
-  const W = 640;
+  const W = hasSecondRing ? 600 : 480;
   const H = hasSecondRing ? 496 : 384;
   const baseCx = W / 2;
   const baseCy = H / 2;
