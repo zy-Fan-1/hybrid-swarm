@@ -2857,12 +2857,8 @@ button, input, select, textarea {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--hs-radius-md);
-  background: var(--hs-bg-secondary);
-  border: 1px solid var(--sw-blue-border);
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.08), var(--hs-shadow-xs);
   flex-shrink: 0;
+  margin-left: auto;
 }
 .md-action-dock .btn-danger {
   background: var(--sw-red-bg);
@@ -3226,10 +3222,9 @@ button, input, select, textarea {
     grid-template-columns: minmax(0, 1fr);
   }
   .md-hero {
-    align-items: flex-start;
+    align-items: center;
   }
   .md-action-dock {
-    width: 100%;
     justify-content: flex-end;
   }
 }

@@ -387,24 +387,28 @@ export function renderMemberDetailView(memberId, ctx) {
             <div class="md-hero-sub mono" title="${esc(heroSub)}">${esc(heroSub)}</div>
           </div>
         </div>
-        <div class="md-action-dock">
-          <button
-            type="button"
-            class="btn btn-danger btn-sm"
-            data-action="stop-worker"
-            data-worker-id="${esc(w?.id || '')}"
-            ${stopDisabled ? 'disabled' : ''}
-            title="${stopDisabled ? '当前无运行中的任务' : '中止当前任务'}"
-          >${isStopping ? '中止中…' : '中止'}</button>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            data-action="toggle-rework"
-            data-member-id="${esc(member.id)}"
-            data-worker-id="${esc(w?.id || '')}"
-            ${reworkDisabled ? 'disabled' : ''}
-          >续聊返工</button>
-        </div>
+        ${member.tier !== 'top' ? `
+          <div class="md-action-dock">
+            ${w && isRunning ? `
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                data-action="stop-worker"
+                data-worker-id="${esc(w?.id || '')}"
+                ${stopDisabled ? 'disabled' : ''}
+                title="中止当前任务"
+              >${isStopping ? '中止中…' : '中止'}</button>
+            ` : ''}
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-action="toggle-rework"
+              data-member-id="${esc(member.id)}"
+              data-worker-id="${esc(w?.id || '')}"
+              ${reworkDisabled ? 'disabled' : ''}
+            >续聊返工</button>
+          </div>
+        ` : ''}
       </div>
 
       ${runs.length > 1 ? `

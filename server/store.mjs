@@ -1721,6 +1721,9 @@ export class HybridSwarmStore {
 
     const coordEv = latestEventByActor.get("coordinator");
     let coordStatus = persistedCoord?.status;
+    if (coordStatus === "running" && runningTasks === 0) {
+      coordStatus = null;
+    }
     if (!coordStatus) {
       if (runningTasks > 0) coordStatus = "running";
       else if (hasPendingCard) coordStatus = "waiting";
