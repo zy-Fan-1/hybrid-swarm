@@ -1546,6 +1546,10 @@ button, input, select, textarea {
   cursor: grab;
   transition: opacity 0.14s ease, filter 0.14s ease;
 }
+.graph-node:focus,
+.graph-node:focus-visible {
+  outline: none;
+}
 .graph-node:hover {
   opacity: 0.94;
   filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.12));
@@ -3227,4 +3231,147 @@ button, input, select, textarea {
   .md-action-dock {
     justify-content: flex-end;
   }
+  .ov-usage-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- 概览：三层消耗对比 + AGY 账号限额 ---------- */
+.ov-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+.ov-usage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--hs-radius-md);
+  background: var(--hs-bg-secondary);
+  border: 1px solid var(--hs-border-secondary);
+}
+.ov-usage-col-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--hs-text-tertiary);
+}
+.ov-usage-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 11.5px;
+  color: var(--hs-text-secondary);
+}
+.ov-usage-metrics strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--hs-text-primary);
+  font-weight: 650;
+}
+.ov-usage-cache strong {
+  color: var(--hs-text-success);
+}
+.ov-usage-share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ov-share-bar {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--sw-sage);
+  opacity: 0.9;
+}
+.ov-share-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--sw-blue);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.ov-usage-share .field-hint {
+  white-space: nowrap;
+}
+
+.ov-quota-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.ov-quota-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ov-quota-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hs-text-secondary);
+}
+.ov-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hs-border-secondary);
+  background: var(--hs-bg-secondary);
+  font-size: 11px;
+  color: var(--hs-text-tertiary);
+  white-space: nowrap;
+}
+.ov-quota-pill strong {
+  color: var(--hs-text-primary);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 成员详情：AGY 本地实时 + Token 附加指标 ---------- */
+.md-agy-tag {
+  border: 1px solid var(--sw-sage-border);
+  background: transparent;
+  color: var(--hs-text-success);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+}
+.md-agy-tag-sm {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--hs-text-tertiary);
+  border: 1px solid var(--hs-border-secondary);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.md-actual-model {
+  font-size: 10.5px;
+  padding: 1px 7px;
+}
+.md-token-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 11.5px;
+  color: var(--hs-text-secondary);
+}
+.md-token-extra-item strong {
+  color: var(--hs-text-primary);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.md-token-extra-pct {
+  margin-left: 2px;
+  color: var(--hs-text-success);
+  font-weight: 600;
 }
