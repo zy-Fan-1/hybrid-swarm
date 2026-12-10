@@ -591,6 +591,26 @@ export class HybridSwarmStore {
     return entry;
   }
 
+  renameSwarm(swarmId, title) {
+    const id = normalizeSwarmId(swarmId);
+    if (!id) throw new Error("swarmId 不能为空");
+    const cleanTitle = truncateText(String(title || "").trim(), 80);
+    if (!cleanTitle) throw new Error("蜂群名称不能为空");
+    const entry = this.swarmsState.swarms.find((s) => s.id === id);
+    if (!entry) {
+      throw new Error(`未找到蜂群: ${id}`);
+    }
+    const nowIso = new Date().toISOString();
+    entry.title = cleanTitle;
+    entry.updatedAt = nowIso;
+    this._persistSwarms();
+
+    const topo = this._getTopology(id);
+    topo.goal.title = cleanTitle;
+    this._persistTopology(id, topo, { touchSwarm: false });
+    return entry;
+  }
+
   deleteSwarm(swarmId) {
     const id = normalizeSwarmId(swarmId);
     if (!id) throw new Error("swarmId 不能为空");
@@ -1139,12 +1159,20 @@ export class HybridSwarmStore {
   }
 
   syncTopology(input = {}) {
-    const id = this.resolveSwarmId(input.swarmId);
     const goalTitleInput = input.goal && typeof input.goal === "object" ? input.goal.title : undefined;
-    this.ensureSwarm(id, {
-      title: goalTitleInput,
-      activate: Boolean(input.swarmId),
-    });
+    let id;
+    if (input.createNew === true) {
+      const created = this.createSwarm({
+        title: goalTitleInput ? truncateText(String(goalTitleInput).trim(), 80) : "新蜂群",
+      });
+      id = created.id;
+    } else {
+      id = this.resolveSwarmId(input.swarmId);
+      this.ensureSwarm(id, {
+        title: goalTitleInput,
+        activate: Boolean(input.swarmId),
+      });
+    }
 
     const nowIso = new Date().toISOString();
     let topo = this._getTopology(id);

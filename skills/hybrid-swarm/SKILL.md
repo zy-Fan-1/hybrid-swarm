@@ -21,9 +21,13 @@ description: >-
 - **唯一可视化入口**：所有进度、蜂巢与详情统一通过 `open_dashboard` 与 `sync_swarm_topology` 在 **Hybrid Swarm 面板** 呈现（不使用原生 `/swarm`、`swarm_monitor` 或 `open_board`）。
 - **全中文短名**：L2 / L3 节点 `name` 一律使用 2～6 字简短中文名（如 `核心逻辑`、`单测编写`、`L2主管`），目标与线程标题一律使用简体中文。
 
-## 1. 第一步：绑定本会话独立蜂群 & 读取配置
+## 1. 第一步：确定归属蜂群 `swarmId` & 读取配置
 
-- 从 `<user_information>` 读取当前会话的 **`Conversation ID`**，调用 `open_dashboard`、`start_relay_worker`、`sync_swarm_topology`、`create_task_card`、`get_worker_status`、`get_task_card` 时，**必须传入 `swarmId: "<当前 Conversation ID>"`**（新会话顺手传简短中文 `title` / `swarmTitle`）。
+**`swarmId` 绑定优先级（防串台、防覆盖旧蜂群）**：
+1. **用户消息自带 `[swarmId=xxx]`（最高优先级）**：若用户指令包含 `[swarmId=xxx]`（例如从面板新建并直接发起），**必须严格使用该 `xxx` 作为 `swarmId`**，所有工具调用与 L2/L3 派发均绑定到该 ID。
+2. **用户在已有会话要求「新建一个蜂群 / 重开一个蜂群」**：**严禁复用旧 `Conversation ID` 或只传 `reset: true`**！必须先调用 `sync_swarm_topology(createNew: true, goal: { title, line })`，服务端会生成并返回一个全新独立的 `swarmId`，之后本次任务的所有 `start_relay_worker`、`sync_swarm_topology`、`create_task_card` 全部使用该新 `swarmId`（完整保留旧蜂群历史）。
+3. **常规首次启动**：默认使用 `<user_information>` 中的当前 **`Conversation ID`** 作为 `swarmId`（首次调用顺手传入简短中文 `title` / `swarmTitle`）。
+
 - 派活前先调用 `get_tier_config`（服务器：`hybrid-swarm_relay`），获取最新的 L1 / L2 / L3 模型配置与编排策略。
 - **AGY 内部消耗展示**：L1 主对话会自动按 `swarmId` 读取本地 AGY 会话消耗，L2 Subagent 可在 `sync_swarm_topology` 成员中传入 `conversationId` 以展示 AGY 内部真实 Token/上下文/缓存消耗。
 
@@ -35,7 +39,7 @@ description: >-
 1. **1层 L1 派发给 2层 L2**
    - 若存在关键架构/边界分歧且 `taskCardMode` 允许，先发最多 1 张 `create_task_card` 确认卡；
    - 否则直接拉起 L2：
-     - **`backend === "agy"`（默认）**：使用 `define_subagent` 定义 L2（**必须开启 `EnableMCPTools: true` 与 `EnableWriteTools: true`**），并用 `invoke_subagent` 启动，**`Model` 传入 `config.midTier.model`**（`inherit` / `pro` / `flash` / `flash_lite`，默认 `"flash"`）。
+     - **`backend === "agy"`（默认）**：使用 `define_subagent` 定义 L2（**必须开启 `EnableMCPTools: true` 与 `EnableWriteTools: true`**），并用 `invoke_subagent` 启动，**`Model` 传入 `config.midTier.model`**（`inherit` / `pro` / `flash` / `flash_lite`，默认 `"flash"`）。**`invoke_subagent` 返回子会话 `conversationId` 后，L1 立即调用 `sync_swarm_topology` 将该 `conversationId` 绑定到对应 L2 成员，以便面板实时采集 L2 的 AGY 内部消耗。**
      - **`backend === "relay"`**：通过 `start_relay_worker`（`tier: "mid"`）调度中转站 L2。
    - 在给 L2 的 Prompt 中传齐：`swarmId`、`workdir`、任务目标、L3 配置（`providerId` / `model` / `reasoningEffort`），明确告知 L2：**由你自主判断是否需要调度 L3；当需要读大量文件、并行改码、写单测或看图时，直接调用 `start_relay_worker`（`tier: "bottom"`）和 `wait_workers` 驱动 L3，验收其产出并在需要时带 `sessionId` 返工，全部闭环后再交回 L1。**
 2. **2层 L2 按需调度 3层 L3 并验收闭环**

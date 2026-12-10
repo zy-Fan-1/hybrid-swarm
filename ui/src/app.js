@@ -148,8 +148,11 @@ const ui = {
     taskCards: [],
   },
   selectedSwarmId: null,
+  swarmMenuOpen: false,
   switchingSwarm: false,
   confirmDeleteSwarm: false,
+  renamingSwarmId: null,
+  renameTitleDraft: '',
   draftConfig: structuredClone(DEFAULT_CONFIG),
   isConfigDirty: false,
   customModelMode: false,
@@ -1398,6 +1401,7 @@ async function switchSwarm(swarmId) {
   try {
     const result = await callTool('app_switch_swarm', { swarmId });
     const data = extractStructuredPayload(result);
+    ui.swarmMenuOpen = false;
     ui.landingMode = false;
     ui.detail = null;
     if (ui.activeTab === 'config') ui.activeTab = 'overview';
@@ -1422,9 +1426,10 @@ async function createNewSwarm() {
     ui.landingMode = false;
     ui.activeTab = 'overview';
     ui.detail = null;
+    ui.launchOpen = true;
     if (data) applyServerState(data);
     else await refreshState({ silent: true });
-    showToast('已新建独立空白蜂群', 'success');
+    showToast('已新建独立空白蜂群，可直接填写任务发起', 'success');
   } catch (err) {
     showToast(`新建蜂群失败：${err.message}`, 'error');
   } finally {
@@ -1455,6 +1460,53 @@ async function deleteSwarmById(targetId) {
 async function deleteCurrentSwarm() {
   const targetId = ui.selectedSwarmId || ui.serverState.activeSwarmId;
   return deleteSwarmById(targetId);
+}
+
+function startRenameSwarm(targetId, currentTitle) {
+  if (!targetId || ui.switchingSwarm) return;
+  ui.confirmDeleteSwarm = false;
+  ui.renamingSwarmId = targetId;
+  ui.renameTitleDraft = String(currentTitle || '').trim();
+  render();
+  setTimeout(() => {
+    const input = document.getElementById('swarm-rename-input');
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, 0);
+}
+
+function cancelRenameSwarm() {
+  ui.renamingSwarmId = null;
+  ui.renameTitleDraft = '';
+  render();
+}
+
+async function submitRenameSwarm() {
+  const targetId = ui.renamingSwarmId;
+  const nextTitle = (ui.renameTitleDraft || '').trim();
+  if (!targetId) return;
+  if (!nextTitle) {
+    showToast('蜂群名称不能为空', 'error');
+    return;
+  }
+  ui.switchingSwarm = true;
+  render();
+  try {
+    const result = await callTool('app_rename_swarm', { swarmId: targetId, title: nextTitle });
+    const data = extractStructuredPayload(result);
+    ui.renamingSwarmId = null;
+    ui.renameTitleDraft = '';
+    if (data) applyServerState(data);
+    else await refreshState({ silent: true });
+    showToast(`已重命名为「${nextTitle}」`, 'success');
+  } catch (err) {
+    showToast(`重命名失败：${err.message}`, 'error');
+  } finally {
+    ui.switchingSwarm = false;
+    render();
+  }
 }
 
 async function submitTaskCard(cardId, { useRecommended = false } = {}) {
@@ -1524,25 +1576,80 @@ async function dismissTaskCard(cardId) {
   }
 }
 
-async function sendHybridSwarmLaunch() {
-  if (!ui.hostCapabilities?.message) return;
-  const task = ui.launchTask.trim();
-  const promptText = task
-    ? `/hybrid-swarm ${task}`
-    : '/hybrid-swarm 请读取当前三层梯队配置，向我确认方案后启动三层混合蜂群协作。';
+async function copyTextFallback(text) {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // ignore and fallback
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
+async function sendHybridSwarmLaunch() {
+  const task = ui.launchTask.trim();
   ui.launchBusy = true;
   render();
   try {
-    const res = await app.sendMessage({
-      role: 'user',
-      content: [{ type: 'text', text: promptText }],
-    });
-    if (res?.isError) showToast('宿主拒绝发送消息', 'error');
-    else {
+    // 若在引导首页直接发起新蜂群，先在服务端创建全新独立 swarmId，避免覆写当前会话旧蜂群
+    let targetSwarmId = ui.selectedSwarmId || ui.serverState.activeSwarmId || '';
+    if (ui.landingMode || !targetSwarmId || targetSwarmId === 'default') {
+      try {
+        const titleHint = task ? task.slice(0, 24) : '新蜂群';
+        const created = await callTool('app_create_swarm', { title: titleHint });
+        const data = extractStructuredPayload(created);
+        if (data) {
+          applyServerState(data);
+          targetSwarmId = data.activeSwarmId || ui.selectedSwarmId || targetSwarmId;
+        }
+        ui.landingMode = false;
+        ui.activeTab = 'overview';
+        ui.detail = null;
+      } catch {
+        // 创建失败时继续走指令发送
+      }
+    }
+
+    const swarmTag = targetSwarmId && targetSwarmId !== 'default' ? `[swarmId=${targetSwarmId}] ` : '';
+    const promptText = task
+      ? `/hybrid-swarm ${swarmTag}${task}`
+      : `/hybrid-swarm ${swarmTag}请读取当前三层配置并启动三层混合蜂群协作。`;
+
+    if (ui.hostCapabilities?.message) {
+      const res = await app.sendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: promptText }],
+      });
+      if (!res?.isError) {
+        ui.launchOpen = false;
+        ui.launchTask = '';
+        showToast(`已发起 /hybrid-swarm 并绑定蜂群 ${targetSwarmId || ''}`.trim(), 'success');
+        return;
+      }
+    }
+
+    // 独立侧边栏面板未绑定聊天框或宿主拒绝直接发消息时，降级复制到剪贴板
+    const copied = await copyTextFallback(promptText);
+    if (copied) {
       ui.launchOpen = false;
       ui.launchTask = '';
-      showToast('已在对话中发起 /hybrid-swarm', 'success');
+      showToast('当前面板未直连对话，已复制含蜂群 ID 的启动指令，粘贴到任意对话发送即可', 'info');
+    } else {
+      showToast(`请手动发送：${promptText}`, 'error');
     }
   } catch (err) {
     showToast(`发送失败：${err.message}`, 'error');
@@ -1692,6 +1799,10 @@ function renderHeaderAndTabs() {
   const hasPendingCard = (ui.serverState.taskCards || []).some((c) => c.status === 'pending');
   const canMessage = Boolean(ui.hostCapabilities?.message);
 
+  const currentSwarmEntry = swarms.find((s) => s.id === activeId);
+  const currentSwarmTitle = currentSwarmEntry?.title || fallbackTitle;
+  const isRenamingHeader = Boolean(ui.renamingSwarmId && ui.renamingSwarmId === activeId);
+
   return `
     <header class="sw-header">
       <div class="sw-topbar">
@@ -1708,28 +1819,84 @@ function renderHeaderAndTabs() {
               <path d="M5.5 8.5V16.5H14.5V8.5"></path>
             </svg>
           </button>
-          <div class="sw-swarm-picker">
-            <select
-              class="select sw-swarm-select"
-              data-swarm-switcher="true"
-              ${ui.switchingSwarm ? 'disabled' : ''}
-              aria-label="切换当前蜂群"
-              title="切换历史蜂群"
-            >
-              ${swarms.length > 0
-                ? swarms.map((s) => {
-                    const stat = s.runningWorkers > 0
+          ${isRenamingHeader ? `
+            <div class="sw-rename-row">
+              <input
+                id="swarm-rename-input"
+                type="text"
+                class="sw-rename-input"
+                data-bind="swarm-rename"
+                maxlength="80"
+                value="${escapeHtml(ui.renameTitleDraft)}"
+                placeholder="输入新的蜂群名称…"
+                ${ui.switchingSwarm ? 'disabled' : ''}
+              />
+              <button type="button" class="btn btn-xs btn-primary" data-action="save-rename-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>保存</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-action="cancel-rename-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>取消</button>
+            </div>
+          ` : `
+            <div class="sw-swarm-picker">
+              <button
+                type="button"
+                class="sw-swarm-trigger ${ui.swarmMenuOpen ? 'is-open' : ''}"
+                data-action="toggle-swarm-menu"
+                ${ui.switchingSwarm ? 'disabled' : ''}
+                aria-haspopup="listbox"
+                aria-expanded="${ui.swarmMenuOpen ? 'true' : 'false'}"
+                aria-label="切换当前蜂群"
+                title="切换历史蜂群"
+              >
+                <span class="sw-swarm-trigger-text">${escapeHtml(currentSwarmTitle || fallbackTitle)}</span>
+                <span class="sw-swarm-trigger-arrow" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 8 10 12 14 8"></polyline></svg>
+                </span>
+              </button>
+              ${ui.swarmMenuOpen ? `
+                <div class="sw-swarm-menu" role="listbox" aria-label="历史蜂群列表">
+                  ${(swarms.length > 0 ? swarms : [{ id: activeId, title: fallbackTitle, runningWorkers: 0, totalWorkers: 0 }]).map((s) => {
+                    const isSelected = s.id === activeId;
+                    const isRunning = (s.runningWorkers || 0) > 0;
+                    const stat = isRunning
                       ? `运行中 ${s.runningWorkers}/${s.totalWorkers}`
                       : s.totalWorkers > 0
-                        ? `${s.totalWorkers} 位工人`
+                        ? `${s.totalWorkers} 位成员`
                         : '待命';
-                    return `<option value="${escapeHtml(s.id)}" ${s.id === activeId ? 'selected' : ''}>${escapeHtml(s.title)} · ${stat}</option>`;
-                  }).join('')
-                : `<option value="${escapeHtml(activeId)}" selected>${escapeHtml(fallbackTitle)}</option>`}
-            </select>
-            ${renderSelectChevron()}
-          </div>
+                    return `
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected="${isSelected ? 'true' : 'false'}"
+                        class="sw-swarm-option ${isSelected ? 'is-selected' : ''}"
+                        data-action="select-swarm-option"
+                        data-swarm-id="${escapeHtml(s.id)}"
+                      >
+                        <span class="sw-swarm-option-main">
+                          <span class="${isRunning ? 'pulse-dot' : 'sw-swarm-dot'}"></span>
+                          <span class="sw-swarm-option-title">${escapeHtml(s.title)}</span>
+                        </span>
+                        <span class="sw-swarm-option-meta">
+                          <span>${escapeHtml(stat)}</span>
+                          ${isSelected ? '<span class="sw-swarm-check" aria-hidden="true">✓</span>' : ''}
+                        </span>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `}
+        </div>
+        <div class="sw-topbar-actions">
           <div class="sw-swarm-ops">
+            <button
+              type="button"
+              class="btn btn-xs btn-ghost"
+              data-action="ask-rename-swarm"
+              data-swarm-id="${escapeHtml(activeId)}"
+              data-swarm-title="${escapeHtml(currentSwarmTitle)}"
+              ${ui.switchingSwarm || isRenamingHeader ? 'disabled' : ''}
+              title="修改当前蜂群名称"
+            >重命名</button>
             <button
               type="button"
               class="btn btn-xs btn-ghost"
@@ -1744,32 +1911,30 @@ function renderHeaderAndTabs() {
                 : `<button type="button" class="btn btn-xs btn-ghost sw-delete-btn" data-action="ask-delete-swarm" title="删除当前蜂群">删除</button>`
             ) : ''}
           </div>
-        </div>
-        <div class="sw-topbar-right">
-          <button
-            type="button"
-            class="live-pill ${ui.autoPoll ? 'is-live' : ''}"
-            data-action="toggle-live-poll"
-            title="${ui.autoPoll ? '实时自动刷新已开启（运行中每 2.5 秒同步一次），点击暂停' : '实时自动刷新已暂停，点击开启'}"
-          >
-            <span class="live-dot"></span>${ui.autoPoll ? '实时' : '暂停'}
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            data-action="refresh"
-            title="立即手动刷新一次状态"
-            ${ui.refreshing ? 'disabled' : ''}
-          >${renderRefreshIcon()}</button>
-          ${canMessage ? `
-            <button type="button" class="btn btn-sm" data-action="toggle-launch" title="在当前对话中发起 /hybrid-swarm 混合蜂群任务">
+          <div class="sw-topbar-right">
+            <button
+              type="button"
+              class="live-pill ${ui.autoPoll ? 'is-live' : ''}"
+              data-action="toggle-live-poll"
+              title="${ui.autoPoll ? '实时自动刷新已开启（运行中每 2.5 秒同步一次），点击暂停' : '实时自动刷新已暂停，点击开启'}"
+            >
+              <span class="live-dot"></span>${ui.autoPoll ? '实时' : '暂停'}
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              data-action="refresh"
+              title="立即手动刷新一次状态"
+              ${ui.refreshing ? 'disabled' : ''}
+            >${renderRefreshIcon()}</button>
+            <button type="button" class="btn btn-sm" data-action="toggle-launch" title="${canMessage ? '在当前对话中发起 /hybrid-swarm 并绑定本蜂群' : '生成绑定本蜂群 ID 的 /hybrid-swarm 启动指令'}">
               发起任务
             </button>
-          ` : ''}
+          </div>
         </div>
       </div>
 
-      ${canMessage && ui.launchOpen ? renderLaunchDrawer() : ''}
+      ${ui.launchOpen ? renderLaunchDrawer(canMessage, activeId) : ''}
 
       <nav class="sw-tabs" role="tablist" aria-label="控制台分页">
         <button type="button" role="tab" aria-selected="${ui.activeTab === 'overview' && !ui.detail}" class="sw-tab ${ui.activeTab === 'overview' && !ui.detail ? 'active' : ''}" data-action="switch-tab" data-tab="overview">
@@ -1792,11 +1957,11 @@ function renderHeaderAndTabs() {
   `;
 }
 
-function renderLaunchDrawer() {
+function renderLaunchDrawer(canMessage = true, activeId = '') {
   return `
     <section class="launch-drawer" style="margin-bottom:8px;">
       <div class="launch-drawer-header">
-        <span>在当前对话发起 /hybrid-swarm 协作</span>
+        <span>${canMessage ? '向当前对话发起 /hybrid-swarm' : '生成绑定本蜂群的启动指令'} ${activeId && activeId !== 'default' ? `<code class="mono" style="font-size:11px;opacity:.75;">${escapeHtml(activeId)}</code>` : ''}</span>
         <button type="button" class="btn btn-ghost btn-xs" data-action="close-launch">关闭</button>
       </div>
       <textarea
@@ -1804,12 +1969,12 @@ function renderLaunchDrawer() {
         class="textarea"
         rows="2"
         data-bind="launch-task"
-        placeholder="输入要交由三层混合蜂群执行的任务（留空则读取当前配置并等待指令）…"
+        placeholder="输入要交由三层混合蜂群执行的任务（将自动绑定当前蜂群 ID）…"
       >${escapeHtml(ui.launchTask)}</textarea>
       <div class="launch-drawer-actions">
         <button type="button" class="btn btn-sm" data-action="close-launch">取消</button>
         <button type="button" class="btn btn-primary btn-sm" data-action="send-launch" ${ui.launchBusy ? 'disabled' : ''}>
-          ${ui.launchBusy ? '发送中…' : '发送 /hybrid-swarm'}
+          ${ui.launchBusy ? '处理中…' : (canMessage ? '发送 /hybrid-swarm' : '复制绑定指令')}
         </button>
       </div>
     </section>
@@ -2435,6 +2600,27 @@ function renderLandingView() {
                 : s.totalWorkers > 0
                   ? `${s.totalWorkers} 个工人`
                   : '空白待命';
+              if (ui.renamingSwarmId === s.id) {
+                return `
+                  <div class="sw-landing-item ${isRunning ? 'is-running' : ''}">
+                    <div class="sw-rename-row" style="padding:2px 4px;">
+                      <input
+                        id="swarm-rename-input"
+                        type="text"
+                        class="sw-rename-input"
+                        style="max-width:none;flex:1;"
+                        data-bind="swarm-rename"
+                        maxlength="80"
+                        value="${escapeHtml(ui.renameTitleDraft)}"
+                        placeholder="输入新的蜂群名称…"
+                        ${ui.switchingSwarm ? 'disabled' : ''}
+                      />
+                      <button type="button" class="btn btn-xs btn-primary" data-action="save-rename-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>保存</button>
+                      <button type="button" class="btn btn-xs btn-ghost" data-action="cancel-rename-swarm" ${ui.switchingSwarm ? 'disabled' : ''}>取消</button>
+                    </div>
+                  </div>
+                `;
+              }
               return `
                 <div class="sw-landing-item ${isRunning ? 'is-running' : ''}">
                   <button type="button" class="sw-landing-item-main" data-action="enter-swarm" data-swarm-id="${escapeHtml(s.id)}">
@@ -2442,6 +2628,7 @@ function renderLandingView() {
                     <span class="sw-landing-item-title">${escapeHtml(s.title)}</span>
                     <span class="sw-landing-item-meta">${escapeHtml(stat)} · ${escapeHtml(formatTimeShort(s.updatedAt))}</span>
                   </button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-action="ask-rename-swarm" data-swarm-id="${escapeHtml(s.id)}" data-swarm-title="${escapeHtml(s.title)}" title="重命名该蜂群">重命名</button>
                   ${!isRunning && swarms.length > 1 ? `
                     <button type="button" class="btn btn-xs btn-ghost" data-action="delete-swarm-item" data-swarm-id="${escapeHtml(s.id)}" title="删除该历史蜂群">删除</button>
                   ` : ''}
@@ -2644,6 +2831,20 @@ function handleActionElement(target) {
       if (sid) switchSwarm(sid);
       break;
     }
+    case 'toggle-swarm-menu':
+      ui.swarmMenuOpen = !ui.swarmMenuOpen;
+      render();
+      break;
+    case 'select-swarm-option': {
+      const sid = target.getAttribute('data-swarm-id');
+      ui.swarmMenuOpen = false;
+      if (sid && sid !== ui.selectedSwarmId) {
+        switchSwarm(sid);
+      } else {
+        render();
+      }
+      break;
+    }
     case 'delete-swarm-item': {
       const sid = target.getAttribute('data-swarm-id');
       if (sid) deleteSwarmById(sid);
@@ -2651,6 +2852,18 @@ function handleActionElement(target) {
     }
     case 'create-swarm':
       createNewSwarm();
+      break;
+    case 'ask-rename-swarm': {
+      const sid = target.getAttribute('data-swarm-id') || ui.selectedSwarmId || ui.serverState.activeSwarmId;
+      const stitle = target.getAttribute('data-swarm-title') || '';
+      startRenameSwarm(sid, stitle);
+      break;
+    }
+    case 'save-rename-swarm':
+      submitRenameSwarm();
+      break;
+    case 'cancel-rename-swarm':
+      cancelRenameSwarm();
       break;
     case 'ask-delete-swarm':
       ui.confirmDeleteSwarm = true;
@@ -3217,6 +3430,11 @@ function bindEvents() {
   if (!root) return;
 
   root.addEventListener('click', (e) => {
+    if (ui.swarmMenuOpen && !e.target.closest('.sw-swarm-picker')) {
+      ui.swarmMenuOpen = false;
+      render();
+      return;
+    }
     if (Date.now() < (ui.graph.suppressClickUntil || 0) && e.target.closest('.graph-node')) {
       e.preventDefault();
       e.stopPropagation();
@@ -3490,6 +3708,8 @@ function bindEvents() {
     const bind = el.getAttribute('data-bind');
     if (bind === 'launch-task') {
       ui.launchTask = el.value;
+    } else if (bind === 'swarm-rename') {
+      ui.renameTitleDraft = el.value;
     } else if (bind === 'rework-prompt') {
       const tid = el.getAttribute('data-target-id') || el.getAttribute('data-worker-id') || el.getAttribute('data-member-id');
       if (tid) ui.reworkPromptMap[tid] = el.value;
@@ -3504,6 +3724,19 @@ function bindEvents() {
       ui.memberSearch = el.value;
       const list = document.getElementById('members-list-container');
       if (list) list.innerHTML = renderMembersListHtml();
+    }
+  });
+
+  root.addEventListener('keydown', (e) => {
+    const el = e.target;
+    if (el && el.getAttribute('data-bind') === 'swarm-rename') {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitRenameSwarm();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelRenameSwarm();
+      }
     }
   });
 

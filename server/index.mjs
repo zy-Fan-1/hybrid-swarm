@@ -682,7 +682,8 @@ async function main() {
           })
           .optional()
           .describe("顺手记录的一条中文动态事件"),
-        swarmId: z.string().optional().describe("可选，传入当前会话 Conversation ID 以隔离归属到本会话专属蜂群"),
+        swarmId: z.string().optional().describe("可选，指定归属蜂群 ID（默认使用当前会话 Conversation ID；若 createNew=true 则忽略并自动生成全新 swarmId）"),
+        createNew: z.boolean().optional().describe("设为 true 时强制新建一个全新独立蜂群并自动激活，不覆盖旧蜂群；用户在已有会话要求「新建一个蜂群」时必须设为 true"),
         workdir: z
           .string()
           .optional()
@@ -694,12 +695,12 @@ async function main() {
       try {
         const enrichedArgs = enrichTopologyFileStats(args);
         const swarmView = store.syncTopology(enrichedArgs);
-        const safePayload = ensureWithinSizeBudget({ ok: true, swarmView });
+        const safePayload = ensureWithinSizeBudget({ ok: true, swarmId: swarmView.swarmId, swarmView });
         return {
           content: [
             {
               type: "text",
-              text: `已同步蜂群拓扑：目标「${swarmView.goal.title}」，线程 ${swarmView.threads.length} 个，成员 ${swarmView.members.length} 个，动态 ${swarmView.events.length} 条。`,
+              text: `${args.createNew ? "已新建独立蜂群并同步拓扑" : "已同步蜂群拓扑"}（swarmId=${swarmView.swarmId}）：目标「${swarmView.goal.title}」，线程 ${swarmView.threads.length} 个，成员 ${swarmView.members.length} 个，动态 ${swarmView.events.length} 条。`,
             },
           ],
           structuredContent: safePayload,
@@ -1380,6 +1381,39 @@ async function main() {
         };
       } catch (err) {
         return makeToolError(`切换蜂群失败: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    "app_rename_swarm",
+    {
+      title: "重命名蜂群",
+      description: "App-Only：修改指定蜂群的显示名称并同步更新拓扑标题。",
+      inputSchema: z
+        .object({
+          swarmId: z.string().optional(),
+          id: z.string().optional(),
+          title: z.string().min(1),
+        })
+        .passthrough(),
+      _meta: APP_ONLY_META,
+    },
+    async (args) => {
+      try {
+        const targetId = args?.swarmId || args?.id;
+        const swarm = store.renameSwarm(targetId, args?.title);
+        const state = ensureWithinSizeBudget({
+          ok: true,
+          swarm,
+          ...store.getDashboardState({ includeTrace: true, swarmId: swarm.id }),
+        });
+        return {
+          content: [{ type: "text", text: `已将蜂群重命名为「${swarm.title}」` }],
+          structuredContent: state,
+        };
+      } catch (err) {
+        return makeToolError(`重命名蜂群失败: ${err.message}`);
       }
     }
   );
