@@ -1,7 +1,7 @@
 {
   "name": "hybrid-swarm",
   "displayName": "Hybrid Swarm",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "三层逐级委派混合蜂群编排插件（L1 顶层 → L2 中层 → L3 底层）：结合 AGY Subagent（带 MCP 权限直接带队验收）与任意 OpenAI 兼容中转站底层 Coding Agent，内置极简中文可视化控制台与交互式任务确认卡。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
